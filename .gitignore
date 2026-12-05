@@ -130,3 +130,7 @@ _tmp_audit/
 
 # our own CUDA13 build of PolyStrata main (54 MB, regenerate per docs/QWEN4_LOOP_T3.md)
 engine-loop/
+
+# experiment scratch (probe configs, patch scripts) and config backups
+smoke/
+config-backup-*/
