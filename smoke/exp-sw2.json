@@ -1,0 +1,44 @@
+{
+  "exe": "E:/qwen27b-strata/engine-loop/strata-poly.exe",
+  "cwd": "E:/qwen27b-strata/terminal",
+  "port": 18081,
+  "model_name": "qwen4-35b-a3b-loop-t3-iq4",
+  "display_name": "loop T=3, expert-swaps 2",
+  "tokenizer": "E:/qwen-models/packs/qwen4-35b-a3b-trunk40/tokenizer",
+  "log": "E:/qwen27b-strata/smoke/exp-sw2.log",
+  "reasoning_effort": "low",
+  "reasoning_budget_tokens": 8192,
+  "lib_dirs": [
+    "E:/strata-0174/engine",
+    "F:/qwen27b/cuda13toolkit/root/nvidia/cu13/bin/x86_64",
+    "F:/qwen27b/cuda13toolkit/root/nvidia/cu13/bin"
+  ],
+  "env": {
+    "STRATA_ROUTE_TAIL_SKIP": "0",
+    "STRATA_ROUTE_PRIOR": "0",
+    "STRATA_KVA": "0",
+    "STRATA_PREFILL_CPU_SHARE": "0"
+  },
+  "args": [
+    "--model",
+    "E:/qwen-models/Qwen4-35B-A3B-UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    "--max-context",
+    "131072",
+    "--kv",
+    "q4_0",
+    "--vram-pool",
+    "--vram-reserve-mib",
+    "512",
+    "--threads",
+    "8",
+    "--q4-loop-adapter",
+    "E:/qwen-models/Qwen4-35B-A3B-Loop-t3/loop_adapter_t3_mlx.safetensors",
+    "--q4-loop-passes",
+    "3",
+    "--q4-loop-nograph",
+    "--stage-ring",
+    "1",
+    "--expert-swaps",
+    "2"
+  ]
+}

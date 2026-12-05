@@ -98,6 +98,16 @@ Three real errors, each enough to make the recurrence feed itself instead of the
    no workspace and no mixer injection.  The kernels are now `(token, stream)` shaped and the scratch is
    `rows` wide; `prompt_batch` is clamped to 128 tokens while the loop runs (~25 MiB of bridge scratch).
 
+## The crash: dynamic expert swapping
+
+With the bridges in place, a call sequence died after a few requests with `router: an illegal memory
+access`.  It was not the loop: it was the async expert swap path (`--expert-swaps`, the default) merging
+into a layer whose KV/state pointers change every pass.  `--expert-swaps 0` (a static VRAM expert cache)
+plus `--stage-ring 1` is stable: 7 of 7 runs on the warehouse prompt giving the right totals.  With
+`--expert-swaps 2` it no longer dies but two of five runs got a total wrong, so the swap merge is also
+what was costing accuracy.  The production config therefore runs the static cache and no approximations
+(`--tail-skip`, `--defer-rank`, `STRATA_ROUTE_PRIOR`, `STRATA_PREFILL_CPU_SHARE` all off).
+
 ## Gaps
 
 - On the warehouse-arithmetic prompt the looped model put Rack C at 68 kg where stock says 64 kg (A and B
