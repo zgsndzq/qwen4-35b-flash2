@@ -28,4 +28,4 @@ ping -n 3 127.0.0.1 >nul
 
 title strata-server %CONFIG% :%PORT%
 "%PY%" "%~dp0terminal\serve\server.py" --engine strata --config "%~dp0%CONFIG%" --port %PORT%
-pause
+if not defined STRATA_NO_PAUSE pause
