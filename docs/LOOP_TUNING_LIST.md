@@ -15,6 +15,7 @@
 | 压低显存预留 | `--vram-reserve-mib 300`（原 512） | 专家缓存多 ~500 个 |
 | 分阶段换入 | `--stage-ring 1` | 与静态缓存配合稳定 |
 | 关掉所有近似 | `--tail-skip 0`、`--defer-rank 0`、`STRATA_ROUTE_PRIOR=0`、`STRATA_PREFILL_CPU_SHARE=0` | 修掉“算错”（A 报 123、C 报 65） |
+| **专家常驻 RAM** | `--ram-experts-mib 12000`（默认自动只钉 ~1.5 GiB） | 2400-token 长生成 **30.2 → 39.8 tok/s（+32%）**；剩下的才走文件缓存 |
 | 按行批量过桥 | `qwen4_loop.cu` 的 `(token, stream)` 网格 | prompt 里除第 1 个 token 外都不注入的 bug，长 prompt 直接崩质量 |
 | 三处数学修正 | anchor=prelude 输出；投影用未缩放 `ns`；`delta_rms_match` + `tanh(gm)` | 修掉复读 |
 
@@ -22,7 +23,7 @@
 
 | 做法 | 结果 |
 |---|---|
-| `--ram-experts-mib -1` | 无收益（11-29 记录） |
+| `--ram-experts-mib -1` | 无收益（11-29 记录）；**显式给 12000 才有用**，不要用 -1 |
 | `--vram-reserve-mib 256`（甚至 128） | 专家数不变、速度不变，白降安全性 |
 | `--max-context 16384` / `32768` | KV 按需映射，**不腾显存**（实测专家仍 4123、占用仍 6889 MiB） |
 | `--threads 16` | 无收益 |
