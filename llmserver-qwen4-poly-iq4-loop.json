@@ -39,7 +39,7 @@
     "--q4-loop-nograph",
     "--no-q4-loop-pass-kv",
     "--ram-experts-mib",
-    "12000"
+    "6000"
   ],
   "slot_save_path": "E:/qwen-models/sessions-loop-t3-iq4"
 }
