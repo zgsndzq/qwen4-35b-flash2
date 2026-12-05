@@ -1,0 +1,90 @@
+# Qwen4 35B-A3B recurrent depth (Loop T=3)
+
+A 22.8 MB sidecar from `sliderforthewin/Looped-Qwen4-35B-A3B` (`sushi/default_t3`,
+sha256 `c589e2b9…`) turns the frozen model's core (L12..L27) into a recurrence: three passes over the
+core, a 4-stream workspace entry from the L27 exit back into L12, and four cross-pass mixers at
+L15/19/23/27.  Nothing in the base weights changes, so the adapter is small and the engine needs no
+retraining.
+
+Reference: `jasontitus/loopedqwen` — `plugins/looped_qwen38/plugin.zig` (mlx-serve) is the runtime this
+port follows; `loop_math.py` is the torch reference.
+
+## Engine
+
+`engine-loop/strata-poly.exe` is our own build of PolyStrata `main` (not the 0.2.20 release package):
+CUDA 13.0.88, sm_89, MSVC 14.44, 54 MB.
+
+Recipe:
+
+1. `F:/qwen27b/cuda13toolkit/root/nvidia/cu13` holds the CUDA 13.0 toolkit (compiler, headers, cudart)
+   but no cuBLAS.  cuBLAS 13 headers and DLLs come from the `nvidia-cublas-cu13` wheel in
+   `F:/qwen27b/strata-poly/terminal/.venv/Lib/site-packages/nvidia/cu13`.
+2. Import libraries are generated from the shipped DLLs (`E:/cuda13-implib/`):
+   `dumpbin /exports cublas64_13.dll` → `.def` (name = last column) → `lib /def:… /machine:x64`.
+   Copy `cublas.lib` / `cublasLt.lib` into the toolkit's `lib/x64`.
+3. `cmake -S engine -B build-loop13 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl.exe
+   -DCMAKE_CUDA_COMPILER=…/cu13/bin/nvcc.exe -DCUDAToolkit_ROOT=…/cu13 -DSTRATA_ENABLE_CUDA=ON
+   -DCMAKE_CUDA_ARCHITECTURES=89 -DSTRATA_BUILD_TESTS=OFF -DSTRATA_BUILD_POLY=ON -DSTRATA_PORTABLE=ON`
+
+Runtime needs `cublas64_13.dll` + `cublasLt64_13.dll` (`E:/strata-0174/engine`) and `cudart64_13.dll`
+(`…/cu13/bin/x86_64`) on PATH — both are in the config's `lib_dirs`.
+
+## The bridges (what the port had to match)
+
+Per extra pass `p`, with `anchor` = the pass's core input and `m_prev` = the pass before's exit:
+
+- workspace entry at L12: `out = anchor + gs_p·(ŝ − anchor) + gm_p·(cat(ŝ, norm_a(anchor)) · A · B)`,
+  where `ŝ` is `norm_s(m_prev)` scaled per stream to the anchor's RMS (`rms_match`).
+- mixer before each of L15/19/23/27: `out = one_plus_dκ_p · x + γ_p · (norm(m_prev) · A · B)`,
+  using **the same `m_prev`** for all four (sidecar key `mixer_source = core_exit`).
+- `gs_p`, `gm_p`, `γ_p`, `one_plus_dκ_p` are **per pass** (`pass.1.*`, `pass.2.*`) — summing them across
+  passes garbles T=3 outright.  Rank 128, cotangent 4 × 2048 floats.
+
+Each bridge is three CUDA kernels on the layer's stream (`engine/src/poly/qwen4_loop.cu`): grouped
+RMSNorm, rank-128 projection, in-place apply.  The host implementation in `qwen4_loop.hpp` is the
+reference (`--no-q4-loop-gpu`); it is ~1.9× slower because of the 2 × 4 × 2048 float round trips.
+
+## Pass state
+
+`loopedqwen` gives every pass of the core its own KV and GatedDeltaNet slots (80 for T=2, 96 for T=3).
+We do the same (`--no-q4-loop-pass-kv` reverts to one shared set):
+
+- recurrent state: extra slots carved out of `state_` (so snapshot / conversation-cache offsets stay
+  valid), counted by `recurrent_floats()`;
+- attention: one extra `kv_alloc()` set a pass for q4_0 / q8_0 / f16, mapped only as the sequence
+  grows, so a 4K conversation pays ~16 MB a pass and 128K pays ~0.5 GB;
+- CUDA graphs are forced off while the slots differ (a replay would bake pass 0's pointers).
+
+## Flags
+
+```
+--q4-loop-adapter FILE        sidecar (.safetensors)
+--q4-loop-passes 1|2|3        1 = stock
+--no-q4-loop-workspace        drop the L27→L12 entry
+--no-q4-loop-mixers           drop the L15/19/23/27 mixers
+--no-q4-loop-pass-kv          one KV / state set for all passes
+--no-q4-loop-gpu              host bridge (reference path)
+--q4-loop-nograph             keep graphs off (default off anyway with per-pass slots)
+--no-q4-loop-verbose
+```
+
+## Measured (RTX 4060 Laptop 8 GB, 31.3 GB RAM, Qwen4 UD-IQ2_XXS, 4K)
+
+| config | decode |
+|---|---|
+| no Loop (PolyStrata 0.1.66 package, tuned) | 68.8 tok/s |
+| Loop T=3, host bridge | 23.0 tok/s |
+| Loop T=3, GPU bridge (before per-pass KV) | 44.3 tok/s |
+| Loop T=3, GPU bridge + per-pass KV | 34–40 tok/s |
+| Loop T=2, official 0.1.74 + coda-LoRA sidecar | 25.1 tok/s |
+
+Same prompt gives 391 throughout; the sky question stays coherent.  No quality benchmark (LCB / AIME)
+has been run here, so the published gains (+18.3pp LiveCodeBench v6, +5.7pp on 8 suites) are the
+author's, not ours.
+
+## Gaps
+
+- Attention KV growth and the per-pass slots are only tested at 4K; 128K conversations are untested.
+- `delta_rms_match = true` in the sidecar metadata is not applied (the mlx plugin does not apply it
+  either; `loop_math.py` does).  If the mlx numbers do not reproduce, that is the first knob.
+- `--no-q4-loop-pass-kv` plus `--q4-loop-nograph` off is untested (graphs + shared slots).
