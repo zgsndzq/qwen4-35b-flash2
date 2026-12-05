@@ -6,7 +6,7 @@ rem   llmserver-qwen4-iq2.json        UD-IQ2_XXS, self-built engine (the only on
 rem   llmserver-qwen4-iq4.json        UD-IQ4_XS, self-built engine
 rem   llmserver-qwen4-iq4-0174.json   UD-IQ4_XS, official engine 0.1.74, no Loop (A/B baseline)
 rem   llmserver-qwen4-iq4-loop.json   UD-IQ4_XS, official engine 0.1.74 + Loop 2 passes
-set "CONFIG=llmserver-qwen4-iq4-loop.json"
+set "CONFIG=llmserver-qwen4-iq2-fast.json"
 set "PORT=18080"
 rem PY: full path if 'python' is not on PATH
 set "PY=F:\qwen27b\strata-poly\terminal\.venv\Scripts\python.exe"
