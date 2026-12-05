@@ -47,6 +47,20 @@ Each bridge is three CUDA kernels on the layer's stream (`engine/src/poly/qwen4_
 RMSNorm, rank-128 projection, in-place apply.  The host implementation in `qwen4_loop.hpp` is the
 reference (`--no-q4-loop-gpu`); it is ~1.9× slower because of the 2 × 4 × 2048 float round trips.
 
+## The official engine's own Loop (public source)
+
+`Niko1221/Strata` ships `engine/src/q4lite/q4_loop.cu` and `q4_engine.cu` — the Loop that `strata launch --loop`
+runs (a different adapter, `strata_dual_coda_loop_v1`).  Two facts from it matter here:
+
+- the extra passes **reuse pass 0's KV cache and recurrent state**; there is no per-pass slot set;
+- the engine turns its decode graphs off while the Loop runs (`I.graphs = false`).
+
+Its mixer is `h += sigmoid(gate)·up(silu(down(rms(m_prev − h)·(1+norm))))` per core layer with one RMS over the
+whole `hc·D` vector, and it works on `[N, hc·D]` — every token of a call, as ours now does.
+
+Following it, our configs pass `--no-q4-loop-pass-kv`: the three slot sets halved the resident experts (2090 of
+10496) and cost the hit rate; one set restores it (4200 -> 3767 experts on IQ2).
+
 ## Pass state
 
 `loopedqwen` gives every pass of the core its own KV and GatedDeltaNet slots (80 for T=2, 96 for T=3).
