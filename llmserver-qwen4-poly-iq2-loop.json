@@ -22,7 +22,7 @@
     "--model",
     "E:/qwen-models/Qwen4-35B-A3B-UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
     "--max-context",
-    "32768",
+    "131072",
     "--kv",
     "q8_0",
     "--vram-pool",
