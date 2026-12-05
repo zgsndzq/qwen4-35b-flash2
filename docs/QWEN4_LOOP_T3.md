@@ -31,10 +31,13 @@ Runtime needs `cublas64_13.dll` + `cublasLt64_13.dll` (`E:/strata-0174/engine`) 
 
 ## The bridges (what the port had to match)
 
-Per extra pass `p`, with `anchor` = the pass's core input and `m_prev` = the pass before's exit:
+Per extra pass `p`, with `anchor` = the **prelude's** output for this token (captured once, before pass 0
+runs — not the residual as a pass begins) and `m_prev` = the pass before's exit:
 
-- workspace entry at L12: `out = anchor + gs_p·(ŝ − anchor) + gm_p·(cat(ŝ, norm_a(anchor)) · A · B)`,
-  where `ŝ` is `norm_s(m_prev)` scaled per stream to the anchor's RMS (`rms_match`).
+- workspace entry at L12: `out = anchor + gs_p·(ŝ − anchor) + tanh(gm_p)·D`, where
+  `D = rms_match(cat(ns, norm_a(anchor)) · A · B, anchor)` and `ns = norm_s(m_prev)` is the **unscaled**
+  norm (only `ŝ` is RMS-matched).  The sidecar sets `delta_rms_match`, so `D` is matched to the anchor's
+  RMS and the gate goes through tanh; `--no-q4-loop-delta-rms` is the mlx plugin's plain `gm_p·delta`.
 - mixer before each of L15/19/23/27: `out = one_plus_dκ_p · x + γ_p · (norm(m_prev) · A · B)`,
   using **the same `m_prev`** for all four (sidecar key `mixer_source = core_exit`).
 - `gs_p`, `gm_p`, `γ_p`, `one_plus_dκ_p` are **per pass** (`pass.1.*`, `pass.2.*`) — summing them across
@@ -82,9 +85,21 @@ Same prompt gives 391 throughout; the sky question stays coherent.  No quality b
 has been run here, so the published gains (+18.3pp LiveCodeBench v6, +5.7pp on 8 suites) are the
 author's, not ours.
 
+## Fixed after the first runs (the output degenerated into repetition)
+
+Three real errors, each enough to make the recurrence feed itself instead of the model's own states:
+
+1. the anchor was the residual *as the pass began* (i.e. the previous pass's exit) instead of the
+   prelude's output — pass 2 mixed the recurrence against its own previous result;
+2. the rank projection read the RMS-matched `ns` instead of the raw `norm_s(m_prev)`;
+3. `delta_rms_match` was ignored, so the injected delta had the wrong magnitude.
+
 ## Gaps
 
 - Attention KV growth and the per-pass slots are only tested at 4K; 128K conversations are untested.
-- `delta_rms_match = true` in the sidecar metadata is not applied (the mlx plugin does not apply it
-  either; `loop_math.py` does).  If the mlx numbers do not reproduce, that is the first knob.
+- With thinking on, this sidecar sometimes never emits the closing think token, so `reasoning_content` comes
+  back empty and the thinking text lands in `content`
+  (`chat_template_kwargs: {"enable_thinking": false}` gives clean answers).
 - `--no-q4-loop-pass-kv` plus `--q4-loop-nograph` off is untested (graphs + shared slots).
+- The engine source lives in `E:/polystrata-src` (a tarball, not a git tree); only the exe and this doc are
+  in the repository.
