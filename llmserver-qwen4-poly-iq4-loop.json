@@ -38,7 +38,8 @@
     "E:/qwen-models/Qwen4-35B-A3B-Loop-t3/loop_adapter_t3_mlx.safetensors",
     "--q4-loop-passes",
     "3",
-    "--q4-loop-nograph"
+    "--q4-loop-nograph",
+    "--no-q4-loop-pass-kv"
   ],
   "slot_save_path": "E:/qwen-models/sessions-loop-t3-iq4"
 }
