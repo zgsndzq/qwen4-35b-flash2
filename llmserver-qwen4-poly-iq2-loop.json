@@ -32,8 +32,6 @@
     "8",
     "--stage-ring",
     "1",
-    "--expert-swaps",
-    "0",
     "--q4-loop-adapter",
     "E:/qwen-models/Qwen4-35B-A3B-Loop-t3/loop_adapter_t3_mlx.safetensors",
     "--q4-loop-passes",

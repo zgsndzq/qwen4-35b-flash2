@@ -9,7 +9,7 @@ rem   llmserver-qwen4-iq4-loop.json   UD-IQ4_XS, official engine 0.1.74 + Loop 2
 rem   llmserver-qwen4-poly-iq2.json   UD-IQ2_XXS, PolyStrata 0.1.66 package, 4K
 rem   llmserver-qwen4-poly-iq2-fast.json  UD-IQ2_XXS, PolyStrata 0.1.66 package, 128K (fastest, no Loop)
 rem   llmserver-qwen4-poly-iq2-loop.json  UD-IQ2_XXS + Loop T=3, our source build (CUDA13), per-pass KV
-set "CONFIG=llmserver-qwen4-poly-iq2-loop.json"
+set "CONFIG=llmserver-qwen4-poly-iq4-loop.json"
 set "PORT=18080"
 rem PY: full path if 'python' is not on PATH
 set "PY=F:\qwen27b\strata-poly\terminal\.venv\Scripts\python.exe"
