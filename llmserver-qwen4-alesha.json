@@ -56,7 +56,7 @@
     "--ram-experts-gb",
     "12",
     "--prefill",
-    "128",
+    "512",
     "--conversation-cache-mib",
     "0",
     "--conversation-cache-min-free-mib",
