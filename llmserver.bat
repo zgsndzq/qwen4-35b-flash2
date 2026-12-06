@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 
-set "CONFIG=llmserver-qwen4-poly-iq4.json"
+set "CONFIG=llmserver-qwen4-alesha.json"
 set "PORT=18080"
 rem PY: full path if 'python' is not on PATH
 set "PY=F:\qwen27b\strata-poly\terminal\.venv\Scripts\python.exe"
