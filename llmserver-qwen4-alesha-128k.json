@@ -1,5 +1,5 @@
 {
-  "exe": "E:/qwen4/src/alesha-build/strata.exe",
+  "exe": "E:/qwen4/src/alesha-build-avx/strata.exe",
   "cwd": "E:/qwen4/src/alesha-build",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
