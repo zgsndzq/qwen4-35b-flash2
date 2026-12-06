@@ -3,7 +3,7 @@
   "cwd": "E:/qwen4/src/alesha-build",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS on alesha sm_89 build: DFlash2 + suffix draft, 8GB profile",
+  "display_name": "Qwen4 IQ3_XXS on alesha sm_89: DFlash2 + suffix8/lookup12, 128K ctx, 8GB profile",
   "drafting": "dflash2",
   "dflash2": {
     "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
@@ -44,7 +44,7 @@
     "--kv",
     "int8",
     "--max-context",
-    "4096",
+    "131072",
     "--vram-reserve-mib",
     "300",
     "--vram-elastic",
@@ -62,13 +62,15 @@
     "--conversation-cache-min-free-mib",
     "0",
     "--suffix-draft",
-    "4",
-    "--lookup-max-t",
     "8",
+    "--lookup-max-t",
+    "12",
     "--lookup-sizes",
-    "4,8",
+    "4,8,12",
     "--spec",
-    "6"
+    "6",
+    "--draft-conf",
+    "0.5"
   ],
   "slot_save_path": "E:/qwen4/models/sessions-alesha"
 }
