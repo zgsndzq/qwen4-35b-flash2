@@ -26,7 +26,7 @@ Recipe:
    -DCMAKE_CUDA_COMPILER=…/cu13/bin/nvcc.exe -DCUDAToolkit_ROOT=…/cu13 -DSTRATA_ENABLE_CUDA=ON
    -DCMAKE_CUDA_ARCHITECTURES=89 -DSTRATA_BUILD_TESTS=OFF -DSTRATA_BUILD_POLY=ON -DSTRATA_PORTABLE=ON`
 
-Runtime needs `cublas64_13.dll` + `cublasLt64_13.dll` (`E:/strata-0174/engine`) and `cudart64_13.dll`
+Runtime needs `cublas64_13.dll` + `cublasLt64_13.dll` (`E:/qwen4/vendor/strata-0174/engine`) and `cudart64_13.dll`
 (`…/cu13/bin/x86_64`) on PATH — both are in the config's `lib_dirs`.
 
 ## The bridges (what the port had to match)
@@ -132,5 +132,5 @@ what was costing accuracy.  The production config therefore runs the static cach
   back empty and the thinking text lands in `content`
   (`chat_template_kwargs: {"enable_thinking": false}` gives clean answers).
 - `--no-q4-loop-pass-kv` plus `--q4-loop-nograph` off is untested (graphs + shared slots).
-- The engine source lives in `E:/polystrata-src` (a tarball, not a git tree); only the exe and this doc are
+- The engine source lives in `E:/qwen4/src/poly` (a tarball, not a git tree); only the exe and this doc are
   in the repository.

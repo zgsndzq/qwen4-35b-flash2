@@ -89,9 +89,9 @@
 `llmserver-qwen4-poly-iq2-loop.json` → 18080
 
 ```
-模型   E:/qwen-models/Qwen4-35B-A3B-UD-IQ2_XXS/...-00001-of-00002.gguf
-引擎   E:/qwen27b-strata/engine-loop/strata-poly.exe（CUDA13 自编，源码 E:/polystrata-src @ df2c3ff3）
-适配器 E:/qwen-models/Qwen4-35B-A3B-Loop-t3/loop_adapter_t3_mlx.safetensors（22.8MB，sha256 c589e2b9…）
+模型   E:/qwen4/models/Qwen4-35B-A3B-UD-IQ2_XXS/...-00001-of-00002.gguf
+引擎   E:/qwen4/run/engine-loop/strata-poly.exe（CUDA13 自编，源码 E:/qwen4/src/poly @ df2c3ff3）
+适配器 E:/qwen4/models/Qwen4-35B-A3B-Loop-t3/loop_adapter_t3_mlx.safetensors（22.8MB，sha256 c589e2b9…）
 args   --max-context 131072 --kv q8_0 --vram-pool --vram-reserve-mib 300 --threads 8
        --stage-ring 1 --expert-swaps 0 --ram-experts-mib 12000
        --q4-loop-adapter … --q4-loop-passes 3 --q4-loop-nograph --no-q4-loop-pass-kv
