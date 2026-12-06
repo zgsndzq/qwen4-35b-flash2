@@ -54,7 +54,7 @@
     "3600",
     "--mmap-experts",
     "--ram-experts-gb",
-    "6",
+    "8",
     "--prefill",
     "128",
     "--conversation-cache-mib",
