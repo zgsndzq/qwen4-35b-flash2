@@ -6948,9 +6948,12 @@ class Service:
                             el = now - st.get("started", now)
                             ft = st.get("first_token")
                             rate = answer_speed(last, n, now - ft if ft else None)
-                            hit_msg = f", expert cache {hit_rate*100:.1f}% hit" if hit_rate is not None else ""
+                            # GPU-only by design: RAM/PCIe tiers are not in `lookups`. Say "GPU" here, or
+                            # the line reads as the total expert hit rate and looks broken next to a
+                            # poly run that reports another denominator.
+                            hit_msg = f", GPU expert cache {hit_rate*100:.1f}% hit" if hit_rate is not None else ""
                             if hit_msg and pcie_share:
-                                hit_msg += f" (+{pcie_share*100:.1f}% of the routed experts over PCIe)"
+                                hit_msg += f" (+{pcie_share*100:.1f}% over PCIe; RAM/file serve the rest)"
                             rate_txt = f"{rate:.1f} tok/s" if rate is not None else "no speed"
                             print(f"[strata] done: {n} tokens in {el:.0f} s ({rate_txt}) "
                                   f"({finish}, cancel={cancel.is_set()}){hit_msg}", flush=True)

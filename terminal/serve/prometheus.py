@@ -141,7 +141,7 @@ def strata(m: dict, out: list, lab: str):
     metric("totals_decode_seconds_total", "counter", "Time spent generating (totals.decode_ms).",
            round((totals.get("decode_ms") or 0) / 1000, 3))
     last = reqs[0] if reqs else {}
-    metric("last_hit_rate", "gauge", "The last request's expert cache hit rate (requests[0].hit_rate).",
+    metric("last_hit_rate", "gauge", "The last request's GPU expert cache hit rate (requests[0].hit_rate; RAM/PCIe tiers are separate).",
            last.get("hit_rate"))
     metric("last_decode_tok_s", "gauge", "The last request's decode rate (requests[0].decode_tok_s).",
            last.get("decode_tok_s"))
