@@ -6,7 +6,6 @@
   "display_name": "Qwen4 IQ3_XXS on alesha sm_89: DFlash2 + suffix4/chain4/lookup8, fp16 KV, 128K ctx, CPU vision",
   "drafting": "dflash2",
   "vram_elastic": false,
-  "user_args": ["--draft-conf", "0.7"],
   "dflash2": {
     "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
     "family": "qwen4",
@@ -18,7 +17,7 @@
     "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "gpu": false,
     "max_tokens": 300,
-    "threads": 8
+    "threads": 6
   },
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/run/logs/strata-alesha-v2.log",
@@ -63,7 +62,7 @@
     "3600",
     "--mmap-experts",
     "--ram-experts-gb",
-    "14",
+    "12.5",
     "--prefill",
     "auto:2048",
     "--conversation-cache-mib",
