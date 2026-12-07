@@ -3,22 +3,9 @@
   "cwd": "E:/qwen4/src/alesha-build",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS on alesha sm_89: DFlash2 + suffix4/chain4/lookup8, fp16 KV, 128K ctx, CPU vision",
+  "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
   "drafting": "dflash2",
   "vram_elastic": false,
-  "dflash2": {
-    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
-    "family": "qwen4",
-    "tap": "block-input"
-  },
-  "vision": {
-    "exe": "E:/qwen4/run/build-vision/bin/strata-vision.exe",
-    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
-    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
-    "gpu": false,
-    "max_tokens": 300,
-    "threads": 6
-  },
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/run/logs/strata-alesha-v2.log",
   "reasoning_effort": "low",
@@ -52,17 +39,20 @@
     "direct",
     "--kv",
     "fp16",
+    "--kv-resident",
+    "8192",
     "--max-context",
     "131072",
     "--vram-reserve-mib",
-    "300",
+    "812",
     "--expert-profile",
     "E:/qwen4/models/dflash2/expert-profile-40x256.bin",
     "--expert-cache",
-    "3600",
+    "6000",
+    "--expert-cache-per-layer",
     "--mmap-experts",
     "--ram-experts-gb",
-    "12.5",
+    "10",
     "--prefill",
     "auto:2048",
     "--conversation-cache-mib",
@@ -80,5 +70,18 @@
     "--spec",
     "6"
   ],
-  "slot_save_path": "E:/qwen4/models/sessions-alesha"
+  "slot_save_path": "E:/qwen4/models/sessions-alesha",
+  "vision": {
+    "exe": "E:/qwen4/run/build-vision/bin/strata-vision.exe",
+    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "gpu": false,
+    "max_tokens": 300,
+    "threads": 6
+  },
+  "dflash2": {
+    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
+  }
 }
