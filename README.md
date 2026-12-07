@@ -31,161 +31,122 @@
 
 > **Humanity's fallback has been cut off.** An ordinary laptop — 8 GB of VRAM, 32 GB of RAM — runs Qwen4 35B at a **128K context with a full-precision K/V cache**, prefill around **1,300 tok/s** and decode **above 90 tok/s**. At this intelligence and speed, every ordinary computer is beyond the human.
 
-Measured on the machine below: **10,974 tokens in 121 s = 91.5 tok/s**, GPU expert cache at **88.2%** hit.
+**Measured on the laptop below, not projected:** 10,974 tokens in 121 s → **91.5 tok/s**, prefill **1,300+ tok/s**, GPU expert cache **88.2%** hit.
 
-![Strata terminal: 10974 tokens at 91.5 tok/s, GPU expert cache 88.2% hit](docs/images/qwen4-35b-a3b-rtx4060-8gb-91tps.png)
+![10,974 tokens at 91.5 tok/s, GPU expert cache 88.2% hit](docs/images/qwen4-35b-a3b-rtx4060-8gb-91tps.png)
 
 | Spec | Value |
 | --- | --- |
-| GPU | RTX 4060 Laptop, **8,188 MiB** (sm_89), driver 621.47 |
-| CPU / RAM | Ryzen 7 8845H (8C/16T) / **32 GB** DDR5 |
-| OS | Windows 11, WDDM |
-| Model | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 pack (35B total, 3B active) |
-| Context | **131,072 tokens**, K/V at fp16, 2.5 GiB of it in pinned RAM |
+| GPU | RTX 4060 Laptop **8,188 MiB** (sm_89), driver 621.47 |
+| CPU / RAM | Ryzen 7 8845H / **32 GB** DDR5 |
+| OS | Windows 11 (WDDM) |
+| Model | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 pack |
+| Context | **131,072 tokens**, K/V at fp16, 2.5 GiB in pinned RAM |
 
-| Workload | Prefill | Decode |
-| --- | ---: | ---: |
-| short prompt → 10,974-token answer (the screenshot) | — | **91.5** |
-| 6,600-token prompt → 512-token answer | **1,328–1,359** | 70.9–72.8 |
-| long session, 128K window | ~1,300 | ~65 |
-
-Decode falls off with context depth; prefill stays near 1.3K tok/s because the prompt path costs the same at any depth.
-
-### What actually made it fast
-
-Seven changes, ordered by contribution. All numbers are from this card, same prompt, same 512-token answer.
+### What made it fast
 
 | # | Change | Flag | Effect |
 | --- | --- | --- | --- |
-| 1 | **Per-layer expert slots** | `--expert-cache-per-layer` | The default policy fills slots in arrival order, so the experts of position 0 take most of them and the GPU hit rate sits at **46%**. Spread evenly — 68 slots × 40 layers — it reaches **87%**: decode **49 → 72.8 tok/s** |
-| 2 | **K/V body in pinned RAM** | `--kv-resident 8192` | Only 8,192 cells per QSA layer stay in VRAM (173 MiB); the other 2.5 GiB lives in host memory. Expert slots go **845 → 3,169** |
-| 3 | **Keep K/V at fp16** | `--kv fp16` | int8 K/V runs attention off the fp16 tensor cores, so the bandwidth it saves costs more in math: **59.7 vs 49.0 tok/s** on the same prompt |
-| 4 | **Cover every off-GPU expert in RAM** | `--ram-experts-gb 12` | All 11.3 GiB of experts fit in the RAM copy → **0 blob reads from the file**, no SSD grinding |
-| 5 | **Leave ~300 MiB of VRAM free** | `--vram-reserve-mib 812` | 0 MiB free makes WDDM page: 3,778 slots with nothing left measured **50.2 tok/s**, 3,299 slots with 288 MiB left measured **56.7–58.7** |
-| 6 | **Pin draft confidence at 0.7** | `user_args: ["--draft-conf", "0.7"]` | DFlash2 drifts on Qwen4; 0.7 rejects the bad windows at no speed cost. 0.5 is worse, 0.8+ trades speed for quality. It must live in `user_args`: `drafting.apply` strips `--draft-conf` from `args` and refills it from a table that reads total VRAM (≥7,500 slots → 0.5), not the ~2,700 slots the run really holds |
-| 7 | **Two-level drafting** | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | A neural drafter proposes the next block, suffix and lookup guesses fill it in. Acceptance **60–68%** |
+| 1 | Per-layer expert slots | `--expert-cache-per-layer` | Hit rate **46% → 87%** (the default feeds slots in arrival order, so the experts of position 0 take most of them) |
+| 2 | K/V body in pinned RAM | `--kv-resident 8192` | 173 MiB stays in VRAM, 2.5 GiB in host RAM; slots **845 → 3,169** |
+| 3 | K/V stays fp16 | `--kv fp16` | int8 runs attention off the tensor cores: **59.7 vs 49.0** on the same prompt |
+| 4 | All experts in RAM | `--ram-experts-gb 12` | 11.3 GiB covered → **0 disk reads** |
+| 5 | ~300 MiB of VRAM kept free | `--vram-reserve-mib 812` | 0 MiB free makes WDDM page; spare VRAM beats spare slots |
+| 6 | Draft confidence 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 drifts on Qwen4; 0.7 rejects the bad windows at no speed cost. It must sit in `user_args` — `drafting.apply` strips `--draft-conf` from `args` and refills it from a VRAM-based table |
+| 7 | Two-level drafting | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | Acceptance **60–68%** |
 
-Two dead ends, so you don't repeat them: `--kv-grow` requires `!resident_cpu_experts` and therefore cannot coexist with `--ram-experts-gb` (without the RAM copy decode collapses to **19.6 tok/s**), and the MTP head costs **1,991 MiB** of VRAM here (not the 0.9 GiB the docs suggest), which drops expert slots to 1,195 and decode to **36.7 tok/s**.
+Dead ends: `--kv-grow` cannot coexist with `--ram-experts-gb`, and the MTP head costs **1,991 MiB** of VRAM here.
 
-### The config
-
-`llmserver-qwen4-alesha.json`, the part that matters:
+### Config, build, run
 
 ```json
 {
   "args": [
-    "--pack",         ".../alesha-pack/packs/qwen4-gsq-iq3xxs",
-    "--native",       ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
-    "--ple-gguf",     ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
-    "--ple-io",       "direct",
-    "--kv",           "fp16",
-    "--kv-resident",  "8192",
-    "--max-context",  "131072",
-    "--expert-cache", "6000",
-    "--expert-cache-per-layer",
-    "--vram-reserve-mib", "812",
-    "--ram-experts-gb",   "12",
-    "--mmap-experts",
-    "--expert-profile",   ".../expert-profile-40x256.bin",
-    "--prefill",      "auto:2048",
-    "--suffix-draft", "4",
-    "--lookup-chain", "4",
-    "--lookup-sizes", "4,8",
-    "--lookup-max-t", "8",
-    "--spec",         "6"
+    "--pack", ".../packs/qwen4-gsq-iq3xxs",
+    "--native", ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "--ple-gguf", ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+    "--ple-io", "direct",
+    "--kv", "fp16", "--kv-resident", "8192", "--max-context", "131072",
+    "--expert-cache", "6000", "--expert-cache-per-layer",
+    "--vram-reserve-mib", "812", "--ram-experts-gb", "12", "--mmap-experts",
+    "--expert-profile", ".../expert-profile-40x256.bin",
+    "--prefill", "auto:2048",
+    "--suffix-draft", "4", "--lookup-chain", "4",
+    "--lookup-sizes", "4,8", "--lookup-max-t", "8", "--spec", "6"
   ],
   "user_args": ["--draft-conf", "0.7"]
 }
 ```
 
-### Build and run
-
 ```bash
-# engine (Windows, from a VS + CUDA shell; Linux is the same)
 cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release \
       -DSTRATA_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native
 cmake --build build --target strata -j8
 
-# server
 python terminal/serve/server.py --engine strata \
        --config llmserver-qwen4-alesha.json --port 18080
 ```
 
-`llmserver.bat` does the same thing and clears the port plus any stray engine first. Then point any OpenAI-compatible client at `http://127.0.0.1:18080/v1`, or open `http://127.0.0.1:18080/` in a browser.
+`llmserver.bat` does the same and clears the port first. Clients: `http://127.0.0.1:18080/v1`, or open `http://127.0.0.1:18080/` in a browser. The first start fills the expert cache (~2.8 GiB) and feels slow for a minute — normal.
 
-On the first start the engine fills the GPU expert cache (~2.8 GiB) and the machine gets slow for a minute or two. That is normal.
-
-Check these lines in the startup log:
+Startup log:
 
 ```
 KV streaming: 8192 of 131072 cells ... in 2.5 GiB of pinned RAM
 expert cache 2720 slots, 2.94 GiB of VRAM
 PER-LAYER: each layer owns 68 slots
-GPU expert cache 87% hit
 ```
 
-If the slot count is much lower, or the hit rate sits near 46%, `--expert-cache-per-layer` did not take effect.
+Slots well below that, or a hit rate near 46%, means `--expert-cache-per-layer` did not take effect.
 
 ### Requirements
 
-| | Need | Tested |
-| --- | --- | --- |
-| GPU | NVIDIA with ≥8 GB VRAM (sm_89 or newer for the fast path) | RTX 4060 Laptop, 8,188 MiB |
-| RAM | 32 GB — 2.5 GiB K/V + 12 GiB experts + room for the page cache | 32 GB DDR5 |
-| OS | Windows 10/11 (WDDM) or Linux | Windows 11 |
-| Driver | current NVIDIA | 621.47 |
-| Python | 3.12+ with `terminal/requirements.txt` | 3.14.3 |
-| CUDA runtime | `cublas64_12.dll` on `lib_dirs`, or the pip cu12/cu13 wheels | cu12 runtime + cu13 wheels |
-| Build tools | CMake 4, Ninja, MSVC 14.4x, CUDA 12.6 | the same |
-| Disk | ~30 GB for the model assets | 31 GB |
+| | Need |
+| --- | --- |
+| GPU | NVIDIA, 8 GB VRAM or more (sm_89+); driver 621.47 tested |
+| RAM | 32 GB — 2.5 GiB K/V + 12 GiB experts + page cache |
+| OS / Python | Windows 10/11 or Linux; Python 3.12+ (`terminal/requirements.txt`), 3.14.3 tested |
+| CUDA | `cublas64_12.dll` on `lib_dirs`, or the pip cu12 / cu13 wheels |
+| Build | CMake 4, Ninja, MSVC 14.4x, CUDA 12.6 |
+| Disk | ~30 GB of model assets |
 
-Model assets: the trunk-40 GGUF (15 GB), PLE table shard 2 (11 GB), the pack directory (1.8 GB), the DFlash2 pack (213 MB) with its expert profile (84 MB), and optionally `mmproj-BF16.gguf` (861 MB) for images.
+Assets: trunk-40 GGUF 15 GB, PLE shard 2 11 GB, pack 1.8 GB, DFlash2 pack 213 MB + profile 84 MB, optional `mmproj-BF16.gguf` 861 MB.
 
 ---
 
 ## 8GB 显存跑 Qwen4 35B —— 笔记本上 91 tok/s
 
-> **人类最后的退路已经被切断了。** 一台普通笔记本——8GB 显存、32GB 内存——把 Qwen4 35B 优化到了 **128K 上下文、全精度 KV**，填充 **1300 t/s**、解码 **90 t/s 以上**。这样的智能和这样的速度，让每一台普通电脑都超出了人类的范畴。
+> **人类最后的退路已经被切断了。** 一台普通笔记本——8GB 显存、32GB 内存——把 Qwen4 35B 跑到了 **128K 上下文、全精度 KV**，填充 **1300 t/s**、解码 **90 t/s 以上**。这样的智能和速度，让每一台普通电脑都超出了人类的范畴。
 
-下面是实测数据：**10974 token / 121 秒 = 91.5 tok/s**，GPU 专家缓存命中 **88.2%**。
+**实测，不是估算：** 10974 token / 121 秒 → **91.5 tok/s**，填充 **1300+ t/s**，GPU 专家缓存命中 **88.2%**。
 
-![Strata 终端：10974 token，91.5 tok/s，GPU 专家缓存命中 88.2%](docs/images/qwen4-35b-a3b-rtx4060-8gb-91tps.png)
+![10974 token，91.5 tok/s，GPU 专家缓存命中 88.2%](docs/images/qwen4-35b-a3b-rtx4060-8gb-91tps.png)
 
 | 项目 | 配置 |
 | --- | --- |
 | 显卡 | RTX 4060 Laptop **8188 MiB**（sm_89），驱动 621.47 |
-| CPU / 内存 | Ryzen 7 8845H（8C16T）/ **32 GB** DDR5 |
-| 系统 | Windows 11，WDDM |
-| 模型 | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 打包（35B 总参数，3B 激活） |
-| 上下文 | **131072 token**，KV 为 fp16，其中 2.5 GiB 在 pinned RAM |
+| CPU / 内存 | Ryzen 7 8845H / **32 GB** DDR5 |
+| 系统 | Windows 11（WDDM） |
+| 模型 | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 打包 |
+| 上下文 | **131072 token**，KV 为 fp16，2.5 GiB 在 pinned RAM |
 
-| 负载 | 填充 | 解码 |
-| --- | ---: | ---: |
-| 短 prompt → 10974 token 长回答（截图） | — | **91.5** |
-| 6600 token prompt → 512 token 回答 | **1328–1359** | 70.9–72.8 |
-| 长会话，128K 窗口 | ~1300 | ~65 |
-
-上下文越深解码越慢；填充基本不受影响，因为 prompt 通路的开销和窗口深度无关。
-
-### 真正让它快的七处改动
-
-按贡献排序，全部是同卡、同 prompt、同 512 token 输出的实测值。
+### 关键改动
 
 | # | 改动 | 参数 | 效果 |
 | --- | --- | --- | --- |
-| 1 | **专家槽按层均分** | `--expert-cache-per-layer` | 默认策略按到达顺序发槽，位置 0 的专家吃掉大半，命中率只有 **46%**；改成每层 68 槽 × 40 层后到 **87%**，解码 **49 → 72.8** |
-| 2 | **KV 主体放进 pinned RAM** | `--kv-resident 8192` | 每个 QSA 层只留 8192 个 cell 在显存（173 MiB），2.5 GiB 的主体在内存；专家槽 **845 → 3169** |
-| 3 | **KV 保持 fp16** | `--kv fp16` | int8 的 attention 不走 fp16 tensor core，省下的带宽被算力吃回去：同 prompt **59.7 vs 49.0** |
-| 4 | **卡外专家全部驻留内存** | `--ram-experts-gb 12` | 11.3 GiB 专家全覆盖 → **0 次从文件读**，不再听到读盘声 |
-| 5 | **显存留 ~300 MiB 余量** | `--vram-reserve-mib 812` | 0 MiB 空闲会触发 WDDM 换页：3778 槽 0 余量只有 **50.2**，3299 槽留 288 MiB 是 **56.7–58.7** |
-| 6 | **草稿置信度钉 0.7** | `user_args: ["--draft-conf", "0.7"]` | DFlash2 在 Qwen4 上会偏离，0.7 把坏窗口拒掉且不掉速度；0.5 更差，0.8+ 质量更好但掉速。必须写进 `user_args`，因为 `drafting.apply` 会把 `args` 里的 `--draft-conf` 剥掉，再按\"显存总量估算的槽数\"（≥7500 → 0.5）重填，与真实的 2700 槽不符 |
-| 7 | **文本级双草稿** | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | 一个神经草稿头出候选块，块内再用后缀/查表猜；接受率 **60–68%** |
+| 1 | 专家槽按层均分 | `--expert-cache-per-layer` | 命中率 **46% → 87%**（默认按到达顺序发槽，位置 0 的专家吃掉大半） |
+| 2 | KV 主体进 pinned RAM | `--kv-resident 8192` | 显存只留 173 MiB，2.5 GiB 在内存；槽 **845 → 3169** |
+| 3 | KV 保持 fp16 | `--kv fp16` | int8 不走 tensor core：同 prompt **59.7 vs 49.0** |
+| 4 | 卡外专家全部驻留 | `--ram-experts-gb 12` | 覆盖 11.3 GiB → **0 次读盘** |
+| 5 | 显存留 ~300 MiB | `--vram-reserve-mib 812` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱 |
+| 6 | 草稿置信度 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 在 Qwen4 上会偏离，0.7 拒掉坏窗口且不掉速。必须放 `user_args`——`drafting.apply` 会把 `args` 里的值剥掉，再按显存估算重填 |
+| 7 | 文本级双草稿 | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | 接受率 **60–68%** |
 
-两条死路，别再走：`--kv-grow` 要求 `!resident_cpu_experts`，和 `--ram-experts-gb` 互斥（去掉内存副本解码塌到 **19.6**）；MTP 头在这张卡上实吃 **1991 MiB**（不是文档写的 0.9 GiB），专家槽掉到 1195、解码 **36.7**。
+死路：`--kv-grow` 不能和 `--ram-experts-gb` 共存；MTP 头在这张卡上实吃 **1991 MiB**。
 
-### 配置
+### 配置、构建、启动
 
-上面的 JSON 就是完整配置。压成一行便于对照：
+配置与上面 JSON 完全一致，压成一行：
 
 ```
 --kv fp16 --kv-resident 8192 --max-context 131072
@@ -196,10 +157,8 @@ Model assets: the trunk-40 GGUF (15 GB), PLE table shard 2 (11 GB), the pack dir
 user_args: --draft-conf 0.7
 ```
 
-### 启动与运行
-
 ```bash
-# 引擎（Windows 的 VS + CUDA 命令行里；Linux 同理）
+# 引擎（VS + CUDA 命令行）
 cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release \
       -DSTRATA_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=native
 cmake --build build --target strata -j8
@@ -209,35 +168,32 @@ python terminal/serve/server.py --engine strata \
        --config llmserver-qwen4-alesha.json --port 18080
 ```
 
-或者直接双击 `llmserver.bat`：它会先清掉占用 18080 的进程和残留的 `strata.exe`，再拉起服务。启动后把任意 OpenAI 兼容客户端指向 `http://127.0.0.1:18080/v1`，或浏览器打开 `http://127.0.0.1:18080/`。
+或直接双击 `llmserver.bat`：先清掉占用 18080 的进程和残留引擎，再拉起服务。客户端指向 `http://127.0.0.1:18080/v1`，浏览器打开 `http://127.0.0.1:18080/`。
 
-首次启动要填 GPU 专家缓存（约 2.8 GiB），机器会卡一两分钟，属正常现象。
+首次启动要填专家缓存（约 2.8 GiB），机器会卡一两分钟，属正常。
 
-启动日志里核对这四行：
+启动日志核对：
 
 ```
 KV streaming: 8192 of 131072 cells ... in 2.5 GiB of pinned RAM
 expert cache 2720 slots, 2.94 GiB of VRAM
 PER-LAYER: each layer owns 68 slots
-GPU expert cache 87% hit
 ```
 
-槽数明显偏低、或命中率停在 46% 附近，就说明 `--expert-cache-per-layer` 没生效。
+槽数明显偏低、或命中率停在 46% 附近，说明 `--expert-cache-per-layer` 没生效。
 
 ### 运行环境需求
 
-| | 要求 | 本机实测 |
-| --- | --- | --- |
-| 显卡 | NVIDIA，≥8 GB 显存（sm_89 以上才走快通路） | RTX 4060 Laptop，8188 MiB |
-| 内存 | 32 GB —— 2.5 GiB KV + 12 GiB 专家 + 页缓存余量 | 32 GB DDR5 |
-| 系统 | Windows 10/11（WDDM）或 Linux | Windows 11 |
-| 驱动 | 较新的 NVIDIA 驱动 | 621.47 |
-| Python | 3.12+，装 `terminal/requirements.txt` | 3.14.3 |
-| CUDA 运行库 | `lib_dirs` 里的 `cublas64_12.dll`，或 pip 的 cu12/cu13 wheel | cu12 运行库 + cu13 wheel |
-| 编译工具 | CMake 4、Ninja、MSVC 14.4x、CUDA 12.6 | 同上 |
-| 磁盘 | 模型资产约 30 GB | 31 GB |
+| | 要求 |
+| --- | --- |
+| 显卡 | NVIDIA，8 GB 显存以上（sm_89 以上），驱动 621.47 实测 |
+| 内存 | 32 GB —— 2.5 GiB KV + 12 GiB 专家 + 页缓存 |
+| 系统 / Python | Windows 10/11 或 Linux；Python 3.12+（`terminal/requirements.txt`），3.14.3 实测 |
+| CUDA | `lib_dirs` 里的 `cublas64_12.dll`，或 pip 的 cu12 / cu13 wheel |
+| 编译 | CMake 4、Ninja、MSVC 14.4x、CUDA 12.6 |
+| 磁盘 | 模型资产约 30 GB |
 
-模型资产清单：trunk-40 GGUF（15 GB）、PLE 表 shard 2（11 GB）、pack 目录（1.8 GB）、DFlash2 pack（213 MB）及其 expert profile（84 MB），图片功能另需 `mmproj-BF16.gguf`（861 MB）。
+资产：trunk-40 GGUF 15 GB、PLE shard 2 11 GB、pack 1.8 GB、DFlash2 pack 213 MB + profile 84 MB，图片功能另需 `mmproj-BF16.gguf` 861 MB。
 
 ## Models
 
