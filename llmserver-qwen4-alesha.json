@@ -3,9 +3,14 @@
   "cwd": "E:/qwen4/src/alesha-build",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
+  "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV + per-layer, 128K ctx, ram-experts 12, draft-conf 0.7",
   "drafting": "dflash2",
   "vram_elastic": false,
+  "dflash2": {
+    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
+  },
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/run/logs/strata-alesha-v2.log",
   "reasoning_effort": "low",
@@ -28,6 +33,10 @@
     "CUDA_VISIBLE_DEVICES": "0",
     "STRATA_RESIDENT_HEADROOM_GIB": "1"
   },
+  "user_args": [
+    "--draft-conf",
+    "0.75"
+  ],
   "args": [
     "--pack",
     "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs",
@@ -52,7 +61,7 @@
     "--expert-cache-per-layer",
     "--mmap-experts",
     "--ram-experts-gb",
-    "10",
+    "12",
     "--prefill",
     "auto:2048",
     "--conversation-cache-mib",
@@ -78,10 +87,5 @@
     "gpu": false,
     "max_tokens": 300,
     "threads": 6
-  },
-  "dflash2": {
-    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
-    "family": "qwen4",
-    "tap": "block-input"
   }
 }

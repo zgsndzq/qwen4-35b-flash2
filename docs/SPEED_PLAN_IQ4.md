@@ -83,6 +83,8 @@ env：`STRATA_ROUTE_TAIL_SKIP=0 / STRATA_ROUTE_PRIOR=0 / STRATA_PREFILL_CPU_SHAR
 --suffix-draft 4 --lookup-chain 4 --lookup-max-t 8 --lookup-sizes 4,8 --spec 6
 ```
 
+`user_args: ["--draft-conf", "0.7"]`（0.7 是本机实测的纠偏值，见正面清单）。
+
 草稿：DFlash2 `dflash2-q4_0-sel4.pack`（`--draft-tap block-input`，服务层自动补 `--draft-fallback none`，
 `--draft-conf` 按槽数自动选 0.5/0.7）。CPU vision 保留（只值 ~2 t/s）。
 
@@ -111,6 +113,7 @@ env：`STRATA_ROUTE_TAIL_SKIP=0 / STRATA_ROUTE_PRIOR=0 / STRATA_PREFILL_CPU_SHAR
 | **per-layer 与槽上限解耦** | `--expert-cache 6000` 由引擎按显存压到 2720 | 槽数不是越多越好，**分布**才是；继续加槽到 3000 无收益 |
 | **常驻专家（RAM 副本）** | `--mmap-experts --ram-experts-gb 10` | 去掉后专家全走文件缓存：decode **19.6**（灾难）。这是 kv-grow 的代价，见负面清单 |
 | **文本级双草稿** | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8 --lookup-max-t 8` | 接受率 60–68%；每窗口成本 20–35 MiB，本例合计约 0.2 GiB，值得 |
+| **草稿置信度钉 0.7** | `user_args: ["--draft-conf", "0.7"]` | 本机 DFlash2 在 Qwen4 上会偏离，0.7 把它纠回来：拒绝率明显下降、速度不受影响。0.5 更差且不提速；0.8+ 质量更好但要掉一些速度。**注意**：自动值按“显存估算的槽数”查表（8GB 卡估 ≥7500 槽 → 0.5），与真实 2560–2720 槽不符，必须写进 `user_args` 才不被 `strip_draft_flags` 冲掉 |
 
 ### 速度口径（同机器，别跨口径比）
 
