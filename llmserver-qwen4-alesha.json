@@ -3,12 +3,20 @@
   "cwd": "E:/qwen4/src/alesha-build",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS on alesha sm_89: DFlash2 + suffix4/lookup8, fp16 KV, 128K ctx",
+  "display_name": "Qwen4 IQ3_XXS on alesha sm_89: DFlash2 + suffix4/chain4/lookup8, fp16 KV, 128K ctx, CPU vision",
   "drafting": "dflash2",
   "dflash2": {
     "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
     "family": "qwen4",
     "tap": "block-input"
+  },
+  "vision": {
+    "exe": "E:/qwen4/run/build-vision/bin/strata-vision.exe",
+    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "gpu": false,
+    "max_tokens": 300,
+    "threads": 16
   },
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/run/logs/strata-alesha-v2.log",
@@ -33,6 +41,7 @@
     "STRATA_RESIDENT_HEADROOM_GIB": "1"
   },
   "args": [
+    "--vision",
     "--pack",
     "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs",
     "--native",
@@ -62,6 +71,8 @@
     "--conversation-cache-min-free-mib",
     "0",
     "--suffix-draft",
+    "4",
+    "--lookup-chain",
     "4",
     "--lookup-max-t",
     "8",
