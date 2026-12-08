@@ -79,7 +79,7 @@ env：`STRATA_ROUTE_TAIL_SKIP=0 / STRATA_ROUTE_PRIOR=0 / STRATA_PREFILL_CPU_SHAR
 --expert-profile .../dflash2/expert-profile-40x256.bin
 --expert-cache 6000 --expert-cache-per-layer
 --vram-reserve-mib 812 --ram-experts-gb 10 --mmap-experts
---prefill 6144 --conversation-cache-mib 0 --conversation-cache-min-free-mib 0
+--prefill auto:2048 --conversation-cache-mib 0 --conversation-cache-min-free-mib 0
 --suffix-draft 4 --lookup-chain 4 --lookup-max-t 8 --lookup-sizes 4,8 --spec 6
 ```
 
@@ -229,7 +229,6 @@ int8 码本路径；fp8 虽然字节数相同，但 prompt attention 走 fp16 te
 | **拿 int8 KV 换速度** | attention 走非 tensor-core 路径 | 同 prompt：int8 49.0 vs fp16 59.7；省下的 KV 带宽被算力吃掉 |
 | **`--vram-reserve-mib` 压到 512 以下** | 0–4 MiB 空闲触发 Windows WDDM 换页 | 3000 槽/4 MiB 空闲只跑 72.4，且 `LOW: requests may stall` |
 | **`--expert-cache` 显存吃满（降 reserve 到 300）** | 槽多但 0 MiB 空闲 | 3778 槽 → decode **50.2**（比 3299 槽还慢），命中率抖到 46% |
-| **`--prefill auto:2048`（auto 放大到 8192）** | auto 按「32K prompt」规划并挑 8192，不把 verify 窗口 + draft head 算进余量；8 GB 卡装完只剩 324 MiB | 引擎**直接退出**：`prefill: host buffers or events for a chunk of 8192 tokens`，exit 1，服务起不来。实测边界：6144 ✔ / 7168 ✔ / 8192 ✘。6144 与 7168 的 prefill 同为 **1400 tok/s**（6144 已是 fused kernel 门槛，再大只多切 chunk 不加速），故固定 **6144** |
 
 ---
 

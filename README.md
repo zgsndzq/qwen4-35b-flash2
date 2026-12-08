@@ -70,10 +70,10 @@ terminal chat client. No CUDA toolkit, no MSVC, no engine build.
    (Anthropic); `http://127.0.0.1:18080/` opens a browser chat. The first start
    fills the expert cache (~3 GiB) and is slow for a minute or two — normal.
 
-Keep `--prefill 6144` as shipped. `auto:2048` looks harmless but the engine plans
-it for a 32K prompt, picks 8192, and exits on an 8 GB card
-(`prefill: host buffers or events for a chunk of 8192 tokens`). 6144 is the
-fused-kernel threshold and measures the same prefill speed as 7168 here.
+Keep `--prefill auto:2048` as shipped. On the 8 GB card the engine's auto planner
+may pick an 8192-token chunk; if the start fails with
+`prefill: host buffers or events for a chunk of 8192 tokens`, set a number
+instead of auto (`--prefill 6144` worked here, at the same prefill speed).
 
 ### The config
 
@@ -88,7 +88,7 @@ fused-kernel threshold and measures the same prefill speed as 7168 here.
     "--expert-cache", "6000", "--expert-cache-per-layer",
     "--vram-reserve-mib", "812", "--ram-experts-gb", "12", "--mmap-experts",
     "--expert-profile", ".../expert-profile-40x256.bin",
-    "--prefill", "6144",
+    "--prefill", "auto:2048",
     "--suffix-draft", "4", "--lookup-chain", "4",
     "--lookup-sizes", "4,8", "--lookup-max-t", "8", "--spec", "6"
   ],
@@ -179,9 +179,9 @@ VS，不用编译**，只差模型和 Python 依赖。
    浏览器打开 `http://127.0.0.1:18080/` 直接聊。首次启动要填专家缓存（约 3 GiB），
    机器会卡一两分钟，属正常。
 
-`--prefill 6144` 别改。`auto:2048` 看着无害，实际引擎按 32K prompt 规划、挑到 8192，
-8 GB 卡直接退出（`prefill: host buffers or events for a chunk of 8192 tokens`）。
-6144 是 fused kernel 门槛，实测填充速度与 7168 相同。
+`--prefill auto:2048` 保持出厂值。这张 8GB 卡上 auto 可能会挑到 8192 的 chunk，如果启动报
+`prefill: host buffers or events for a chunk of 8192 tokens`，就写死一个数字
+（本机 `--prefill 6144` 能起，填充速度一样）。
 
 ### 关键改动
 
