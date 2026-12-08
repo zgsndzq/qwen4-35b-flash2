@@ -63,7 +63,7 @@
     "--ram-experts-gb",
     "12",
     "--prefill",
-    "auto:2048",
+    "6144",
     "--conversation-cache-mib",
     "0",
     "--conversation-cache-min-free-mib",
