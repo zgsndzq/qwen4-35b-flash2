@@ -28,6 +28,10 @@
     "CUDA_VISIBLE_DEVICES": "0",
     "STRATA_RESIDENT_HEADROOM_GIB": "1"
   },
+  "user_args": [
+    "--draft-conf",
+    "0.7"
+  ],
   "args": [
     "--pack",
     "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs",
@@ -52,7 +56,7 @@
     "--expert-cache-per-layer",
     "--mmap-experts",
     "--ram-experts-gb",
-    "10",
+    "12",
     "--prefill",
     "auto:2048",
     "--conversation-cache-mib",
