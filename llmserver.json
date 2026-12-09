@@ -1,6 +1,6 @@
 {
-  "exe": "E:/qwen4/artifacts/strata-0.1.75.2-avx-golden-20261207.exe",
-  "cwd": "E:/qwen4/src/alesha-build",
+  "exe": "E:/qwen4/artifacts/strata-qwen4-25b3d0494-avx.exe",
+  "cwd": "E:/qwen4/run",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
   "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
@@ -75,14 +75,6 @@
     "6"
   ],
   "slot_save_path": "E:/qwen4/models/sessions-alesha",
-  "vision": {
-    "exe": "E:/qwen4/run/build-vision/bin/strata-vision.exe",
-    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
-    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
-    "gpu": false,
-    "max_tokens": 300,
-    "threads": 6
-  },
   "dflash2": {
     "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
     "family": "qwen4",
