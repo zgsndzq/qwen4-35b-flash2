@@ -44,7 +44,7 @@
     "--kv-resident",
     "8192",
     "--max-context",
-    "131072",
+    "307200",
     "--vram-reserve-mib",
     "900",
     "--expert-profile",

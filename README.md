@@ -28,6 +28,20 @@ sha256 `ce46f02a9936e0b9ae19d11bb9b4b938f36654ae2870ad69a5f961ccedacf357`
 | Model | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 pack |
 | Context | **131,072 tokens**, K/V at fp16, 2.5 GiB in pinned RAM |
 
+### Two context profiles
+
+Two launch profiles ship, and they differ in one number: `--max-context`.
+
+| profile | context | decode | measured |
+| --- | --- | --- | --- |
+| `configs\llmserver-qwen4.json` (default) | **307,200** tokens | **~100 tok/s** | full speed, no reserve |
+| `llmserver512k.json` (spare) | **524,288** tokens | **51.5 tok/s** | 464,177 tokens in context (88%), prefill **261.3 tok/s**, slot saved 467,638 tokens / 10,312 MB in 7.7 s |
+
+![464,177 of 524,288 tokens at 51.5 tok/s](docs/images/qwen4-512k-context-51tps.png)
+
+512K costs about half the decode speed; 300K does not. Same weights, same
+engine -- only the KV reserve moves.
+
 ### How to use the release
 
 The zip carries the compiled engine, the CUDA runtime DLLs, the picture reader,
@@ -53,7 +67,6 @@ build.
 
    ```bat
    pip install -r run\terminal\requirements.txt
-equirements.txt
    ```
 
 4. **Run** — double-click `llmserver.bat`, then `run\llmchat\llmchat.bat` to chat.
@@ -130,6 +143,19 @@ Dead ends: `--kv-grow` cannot coexist with `--ram-experts-gb`; the MTP head cost
 | 模型 | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 打包 |
 | 上下文 | **131072 token**，KV 为 fp16，2.5 GiB 在 pinned RAM |
 
+### 两档上下文
+
+包里带两个启动配置，差别只在 `--max-context`：
+
+| 配置 | 上下文 | 解码 | 实测 |
+| --- | --- | --- | --- |
+| `configs\llmserver-qwen4.json`（默认） | **307200** token | **~100 tok/s** | 满速，不预留 |
+| `llmserver512k.json`（备用） | **524288** token | **51.5 tok/s** | 上下文占 464177 token（88%），填充 **261.3 tok/s**，槽位保存 467638 token / 10312 MB / 7.7 s |
+
+![524288 token 上下文下 51.5 tok/s](docs/images/qwen4-512k-context-51tps.png)
+
+512K 大约要付一半的解码速度，300K 不用。权重和引擎都是同一份，区别只有 KV 预留。
+
 ### 这个 release 怎么用
 
 包里是编译好的引擎、CUDA 运行时 DLL、服务端和终端聊天客户端。**不用装 CUDA，不用装
@@ -165,7 +191,6 @@ VS，不用编译**，只差模型和 Python 依赖。
 
    ```bat
    pip install -r run\terminal\requirements.txt
-equirements.txt
    ```
 
 5. **双击两个 bat**：`llmserver.bat` 起服务，`run\llmchat\llmchat.bat` 聊天。服务在
