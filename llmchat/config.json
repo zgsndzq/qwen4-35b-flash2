@@ -14,5 +14,5 @@
   "max_tokens": null,
   "sys_file": "",
   "keep_thinking": true,
-  "tui": false
+  "tui": true
 }

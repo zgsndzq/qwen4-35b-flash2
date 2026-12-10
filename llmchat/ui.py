@@ -148,8 +148,12 @@ def _make_bindings():
 
 
 def new_session():
-    return PromptSession(multiline=True, history=InMemoryHistory(),
-                         key_bindings=_make_bindings(), mouse_support=True)
+	# mouse_support stays off on purpose: prompt_toolkit's mouse tracking eats the
+	# console's own drag-select, so a click would pause the output and Ctrl+C would
+	# be the only way back. Without it the terminal selects text natively, and the
+	# key bindings above still give Ctrl+Insert / Shift+Insert.
+	return PromptSession(multiline=True, history=InMemoryHistory(),
+	                     key_bindings=_make_bindings(), mouse_support=False)
 
 
 #: set when the multi-line prompt could not start (chat.py): every read is single-line from then on, never a second try
