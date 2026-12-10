@@ -31,9 +31,18 @@ python qwen4\tools\check_features.py --verbose
 python qwen4\tools\build_qwen4.py
 ```
 
-Artifacts go to `E:/qwen4/artifacts/strata-qwen4-<commit>-avx.exe` with a
-`.BUILD.json` manifest recording the engine commit, branch and every switch.
-The build script does not start the server.
+Results go to one place, always the same names:
+
+```
+bin/strata.exe          the engine
+bin/strata.BUILD.json   engine commit, branch, build time, every switch
+```
+
+The DLLs the loader needs (cublas, cublasLt, cudart, MSVC runtime) are staged
+beside it, so `bin/` is a runnable directory on its own. `llmserver.json`,
+`scripts/build_runtime.py` and `llmserver.bat` all point at `bin/strata.exe`:
+no hash in the file name, nothing to re-point after a rebuild. The commit is
+in the manifest, which is where a build id belongs.
 
 By default it builds `engine/` in this repo. `--fork D:/path/to/Strata` (or
 `QWEN4_FORK`) points it at another checkout.
@@ -45,7 +54,7 @@ By default it builds `engine/` in this repo. `--fork D:/path/to/Strata` (or
    Whole tree: `git merge upstream-niko/main` (conflicts in `terminal/` stay ours,
    `engine/` takes upstream).
 3. `python qwen4\tools\check_features.py --verbose` must report 0 dead switches.
-4. Build, compare 3K / 45K / 128K against `artifacts/strata-0.1.75.2-avx-golden-20261207.exe`.
-5. Point `llmserver.json` at the new artifact only after the comparison passes.
+4. Build, compare 3K / 45K / 128K against `bin/strata-golden-0.1.75.2-avx.exe`.
+5. Only after the comparison passes, keep the new `bin/strata.exe`.
 
 Launch numbers are not here: they live in `llmserver.json`.

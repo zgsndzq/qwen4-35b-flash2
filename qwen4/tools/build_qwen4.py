@@ -3,11 +3,18 @@
 """Build qwen4-local from features.ini.
 
 This is the only place that turns feature switches into CMake flags. The
-engine's launch numbers stay in run/llmserver-*.json; this script only builds.
+engine's launch numbers stay in llmserver.json; this script only builds.
+
+Output, always the same two paths:
+    bin/strata.exe          the engine
+    bin/strata.BUILD.json   commit, branch, build time, feature switches
+plus the CUDA / MSVC runtime DLLs beside the exe, because the loader needs
+them at startup. The old `artifacts/strata-qwen4-<commit>-avx.exe` naming is
+gone on purpose: a hash in the file name is not a version, and a launch config
+that points at one turns stale the moment someone rebuilds.
 
 The overlay (this file, features.ini, patches/) lives in E:/qwen4/src/qwen4;
-the engine source it builds is the fork in E:/qwen4/strata. Point it elsewhere
-with QWEN4_FORK or --fork.
+the engine source it builds is this same repository (engine/).
 
 Usage:
     python src/qwen4/tools/build_qwen4.py
@@ -129,6 +136,49 @@ def _git_head() -> str:
         return "unknown"
 
 
+# The engine always lands at bin/strata.exe: one fixed name, next to the DLLs
+# it loads. The commit it was built from lives in bin/strata.BUILD.json, so a
+# launch config, a batch file or a release script never has to guess a name.
+BIN = FORK / "bin"
+RUNTIME_DLLS = {
+    "cublas64_12.dll": CUDA / "bin",
+    "cublasLt64_12.dll": CUDA / "bin",
+    "cudart64_12.dll": CUDA / "bin",
+    "msvcp140.dll": Path(r"C:/Windows/System32"),
+    "msvcp140_atomic_wait.dll": Path(r"C:/Windows/System32"),
+    "vcruntime140.dll": Path(r"C:/Windows/System32"),
+    "vcruntime140_1.dll": Path(r"C:/Windows/System32"),
+}
+
+
+def _stage_runtime() -> list[str]:
+    """Put the DLLs next to the exe. cublas64_12 loads cublasLt64_12 during
+    loader startup, so a missing one is not a warning: the exe never runs."""
+    BIN.mkdir(parents=True, exist_ok=True)
+    missing = []
+    for name, folder in RUNTIME_DLLS.items():
+        src, dst = folder / name, BIN / name
+        if not src.exists():
+            if not dst.exists():
+                missing.append(str(src))
+            continue
+        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dst)
+    return missing
+
+
+def stage(exe: Path) -> Path:
+    """bin/strata.exe <- the build output, DLLs beside it."""
+    out = BIN / "strata.exe"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(exe, out)
+    missing = _stage_runtime()
+    if missing:
+        print("warning: runtime DLL left beside the exe is stale, not found at:\n  "
+              + "\n  ".join(missing), file=sys.stderr)
+    return out
+
+
 def main(argv=None) -> int:
     global FORK
     ap = argparse.ArgumentParser()
@@ -178,9 +228,7 @@ def main(argv=None) -> int:
     if not exe.exists():
         print(f"build finished but {exe} is missing", file=sys.stderr)
         return 3
-    out = Path("E:/qwen4/artifacts") / f"strata-qwen4-{_git_head()}-avx.exe"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(exe, out)
+    out = stage(exe)
     manifest = {
         "built_at": datetime.now(timezone.utc).isoformat(),
         "commit": _git_head(),
@@ -188,14 +236,14 @@ def main(argv=None) -> int:
             ["git", "-C", str(FORK), "rev-parse", "--abbrev-ref", "HEAD"], text=True
         ).strip(),
         "build_dir": str(build_dir),
-        "artifact": str(out),
+        "artifact": "bin/strata.exe",
         "features": features,
     }
-    (out.parent / f"{out.stem}.BUILD.json").write_text(
+    (BIN / "strata.BUILD.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(f"artifact: {out}")
-    print(f"manifest: {out.parent / (out.stem + '.BUILD.json')}")
+    print(f"manifest: {BIN / 'strata.BUILD.json'}")
     return 0
 
 

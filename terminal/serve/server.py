@@ -384,6 +384,23 @@ def popen(what: str, args: list, role: str = "engine", **kw):
         raise
 
 
+def log_file_path(path: str) -> str:
+    """The log a start writes, with its folder made first: a config moved from another PC (or a tree renamed, run/ ->
+    src/) kept a log path whose folder is not here, and open_append raised FileNotFoundError before the engine started -
+    the server ended with no log and no service lines.  A folder that cannot be made falls back to the temp folder, so a
+    start never fails over its log."""
+    p = Path(path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.parent.is_dir():
+            return str(p)
+    except OSError:
+        pass
+    fallback = Path(tempfile.gettempdir()) / p.name
+    print(f"[strata] the log folder {p.parent} is not there; writing {fallback} instead", flush=True)
+    return str(fallback)
+
+
 # How long close() gives the engine at each step of ending it (seconds). Module values so that a test can shorten them.
 ENGINE_QUIT_WAIT_S, ENGINE_TERM_WAIT_S, ENGINE_KILL_WAIT_S = 20, 5, 20
 
@@ -914,6 +931,8 @@ class StrataEngine:
         if lazy:
             return
         self.unloaded = False            # `ended` stays True until READY (below): not alive while starting (#344)
+        if log:
+            log = log_file_path(log)                    # its folder made first; a missing one falls back (#run/ -> src/)
         self.log = appendlog.open_append(log) if log else subprocess.DEVNULL      # #5175: the engine writes through this handle
         loading = threading.Event()                     # set once READY: the narrator below stops
         log_start = os.path.getsize(log) if log else 0  # where this start's lines begin (start_failure_hint)
@@ -3257,6 +3276,30 @@ def card_free_mib(index: int | None, amd: bool = False) -> int | None:
         return free_vram_mib(int(index or 0), amd=amd)
     except Exception:                                  # noqa: BLE001
         return None
+
+
+def vision_reader_problem(cfg: dict) -> str | None:
+    """Why the config's "vision" section cannot start a reader, in words; None when it can (or when there is no section).
+
+    Images are an extra: a section that names a missing key, or a file that is not on this PC, must not stop the text
+    server (a config moved to another machine keeps the path of the old one, and the launch died on a KeyError inside
+    Vision.reader_args before the engine was even started).  The caller says the reason and runs without pictures."""
+    vis = cfg.get("vision")
+    if vis is None:
+        return None                                     # no section: images are simply off
+    if not isinstance(vis, dict):
+        return f'"vision" is a {type(vis).__name__}, not a section'
+    missing = [k for k in ("exe", "mmproj", "model") if not str(vis.get(k) or "").strip()]
+    if missing:
+        return "the vision section is missing " + ", ".join(missing)
+    for key in ("exe", "mmproj", "model"):
+        value = vis[key]
+        if not isinstance(value, str) or engine_component.is_reference(value):
+            continue                                    # a "component:..." reference is resolved by _component_exe
+        path = value if os.path.isabs(value) else os.path.join(cfg.get("cwd") or ".", value)
+        if not os.path.exists(path):
+            return f"vision.{key} is not there: {os.path.abspath(path)}"
+    return None
 
 
 class Vision:
@@ -9947,6 +9990,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if not cfg:
             ap.error("--engine strata needs --config")
         cfg = apply_vision_defaults(with_component_engine(cfg))
+        if cfg.get("log"):
+            cfg["log"] = log_file_path(cfg["log"])      # one place: the Monitor, the narrator and the engine all read this one
         vision = None
         # The engine's own environment. It carries the offline policy too: an engine that fetched a
         # missing shard or a plugin would break the promise the flag makes.
@@ -9959,7 +10004,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         lazy = a.lazy or cfg.get("lazy_load") is True
         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
             print(line, flush=True)
-        if cfg.get("vision"):
+        problem = vision_reader_problem(cfg)
+        if cfg.get("vision") and problem:
+            # images are optional: a section that cannot start a reader is said and left out, and the text server runs
+            print(f"[strata] images: off - {problem}. The server runs without pictures: fix the vision section, or "
+                  "leave it out of the config.", flush=True)
+            cfg = {**cfg, "vision": None,              # the engine is not started with --vision either (engine_args)
+                   "args": [x for x in (cfg.get("args") or []) if x != "--vision"]}
+        elif cfg.get("vision"):
             elastic = cfg["vision"].get("elastic") is True
             print("the vision encoder starts with the first picture (elastic) ..." if elastic else
                   "loading the vision encoder ..." if not lazy else
@@ -9979,8 +10031,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                 print('[strata] images: on a layer split the expert cache cannot make room for the image encoder (the '
                       'engine turns --vram-elastic off); keep its VRAM free with "--vram-reserve-mib" on the '
                       "encoder's GPU, or the first picture may not get it", flush=True)
-            vision = Vision(vcfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
-                            env=vision_env(cfg, env), lazy=lazy)
+            try:
+                vision = Vision(vcfg, log=appendlog.open_append(log_file_path(cfg["log"])) if cfg.get("log") else None,
+                                env=vision_env(cfg, env), lazy=lazy)
+            except Exception as e:                      # noqa: BLE001 - a reader that does not start is not a launch that ends
+                print(f"[strata] images: off - the image encoder did not start: {e}. The server runs without "
+                      "pictures.", flush=True)
+                vision = None
+                cfg = {**cfg, "vision": None}
         print("model unloaded; the first request loads it ..." if lazy else
               "loading the model (the first start takes a minute or two) ...", flush=True)
         from serve import replicas as rp
@@ -10113,7 +10171,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                     and not os.path.isabs(v) else v)
                 for k, v in cfg["images"].items()}
         try:
-            svc.images = images_api.ImageGen(icfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None)
+            svc.images = images_api.ImageGen(icfg, log=appendlog.open_append(log_file_path(cfg["log"])) if cfg.get("log") else None)
         except ValueError as e:
             raise SystemExit(f"[strata] config: {e}")
         gone = svc.images.missing()

@@ -4,7 +4,7 @@
 - Base commit: `3c18849d` (main, 2026-12-08)
 - Engine version: `0.1.75.2`
 - Local branch: `main` (this repo); engine arrives via `upstream-niko`, not a fork branch
-- Golden fallback: `E:/qwen4/artifacts/strata-0.1.75.2-avx-golden-20261207.exe`
+- Golden fallback: `E:/qwen4/src/bin/strata-golden-0.1.75.2-avx.exe`
   (known good: 76.6 tok/s at 32K, fp16 KV, DFlash2)
 
 ## What we take from side branches
@@ -32,8 +32,9 @@ python qwen4\tools\check_features.py --verbose
 python qwen4\tools\build_qwen4.py
 ```
 
-The build script sets the MSVC/SDK/CUDA environment itself. It writes the
-artifact and a `.BUILD.json` manifest to `E:/qwen4/artifacts/`.
+The build script sets the MSVC/SDK/CUDA environment itself. It writes
+`bin/strata.exe` and `bin/strata.BUILD.json`, and stages the runtime DLLs
+beside them.
 
 ## Update rule
 
@@ -48,6 +49,5 @@ artifact and a `.BUILD.json` manifest to `E:/qwen4/artifacts/`.
 
 ## Launch numbers
 
-They do not live here. `llmserver.json` is the current profile;
-`llmserver-qwen4-poly-iq4.json` is the frozen no-draft fallback (its binary was
-deleted with `run/engine-loop/`, so its `exe` path needs fixing first).
+They do not live here. `llmserver.json` is the only profile: the PolyStrata
+no-draft fallback and its binary were retired with the tree cleanup.

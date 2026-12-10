@@ -3,9 +3,11 @@ cd /d "%~dp0"
 
 set "CONFIG=llmserver.json"
 set "PORT=18080"
-rem PY: full path if 'python' is not on PATH
-set "PY=F:\qwen27b\strata-poly\terminal\.venv\Scripts\python.exe"
-set "PATH=F:\super\tools\cuda\bin;%PATH%"
+rem PY: the project venv if terminal/setup.py made one, else python from PATH
+set "PY=%~dp0terminal\.venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=python"
+rem bin: strata.exe and the CUDA/MSVC DLLs it loads live there
+set "PATH=%~dp0bin;%PATH%"
 
 rem The port comes first: whoever holds it goes down before we bind.
 for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING"') do (

@@ -52,8 +52,21 @@ llmchat.bat config.bonsai.json --temp 0.2
 | `mem_scope` | 目录名；默认 `all` | 用 `mem\` 下哪个架子（图库/记忆分家） |
 | `mem_pick` | `one`/`all`，默认 `all` | 图片：一句只命中最相关一张，或整架全注入 |
 
-其余命令行开关：`--hide-thinking` 只看答案、`--no-tui` 单行输入、`--once` 问一句就退、
-`--image 图` 给这一句配图、`--log 文件` 同时写盘、`--quiet` 不屏显。
+其余命令行开关：`--hide-thinking` 只看答案、`--tui` 多行输入（占鼠标，见下）、`--no-tui` 单行、
+`--once` 问一句就退、`--image 图` 给这一句配图、`--log 文件` 同时写盘、`--quiet` 不屏显。
+
+## 输入与复制
+
+**默认是单行**（和记事本一样的控制台行为）：鼠标拖选就是选中，输出照常往下走、不会被输入框打断；
+选中后 `Enter` 或 `Ctrl+C` 复制（Windows Terminal 里开了 `copyOnSelect` 就直接进剪贴板），
+长文用 `/paste` … `/end` 贴进来。
+
+**多行要显式开**：命令行 `--tui`，或 config.json 里 `"tui": true`。这时是 prompt_toolkit 接管控制台：
+`Enter` 发送、`Esc` `Enter` 换行、`Ctrl+Insert` 复制（无选中复制整个输入框）、`Shift+Insert` / `Ctrl+V` 粘贴。
+代价是控制台进入原始模式：**鼠标被它接管，拖选不再选中文字，点一下鼠标还会让输出停住直到按回车**——
+这就是以前"选中一块区域抄答案"变得别扭的原因，所以默认关掉。
+
+启动那行会写明 `input: single line (...)` 或 `input: multi-line (...)`，排错先看它。
 
 ## 图片输入
 

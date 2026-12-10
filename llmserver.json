@@ -1,5 +1,5 @@
 {
-  "exe": "E:/qwen4/artifacts/strata-qwen4-38bb9a779-avx.exe",
+  "exe": "bin/strata.exe",
   "cwd": "E:/qwen4/src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
@@ -18,10 +18,8 @@
     "presence_penalty": 0.0
   },
   "lib_dirs": [
-    "E:/qwen4/src/alesha-build",
-    "F:/super/tools/cuda/bin",
-    "F:/super/tools/msvc/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64",
-    "F:/super/tools/sdk/c/bin/10.0.22621.0/x64"
+    "E:/qwen4/src/bin",
+    "F:/super/tools/cuda/bin"
   ],
   "env": {
     "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
@@ -48,7 +46,7 @@
     "--max-context",
     "131072",
     "--vram-reserve-mib",
-    "812",
+    "900",
     "--expert-profile",
     "E:/qwen4/models/dflash2/expert-profile-40x256.bin",
     "--expert-cache",
@@ -72,20 +70,21 @@
     "--lookup-sizes",
     "4,8",
     "--spec",
-    "6"
+    "6",
+    "--vision"
   ],
   "slot_save_path": "E:/qwen4/models/sessions-alesha",
-  "dflash2": {
-    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
-    "family": "qwen4",
-    "tap": "block-input"
-  },
   "vision": {
-    "exe": "E:/qwen4/artifacts/strata-vision.exe",
+    "exe": "bin/strata-vision.exe",
     "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
     "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "gpu": false,
     "max_tokens": 300,
-    "threads": 16
+    "threads": 6
+  },
+  "dflash2": {
+    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
   }
 }

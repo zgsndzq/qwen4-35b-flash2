@@ -10,6 +10,7 @@ from pathlib import Path
 import memory
 import recall
 import session as sess
+import ui
 from log import log, setup as log_setup
 from client import ChatRequest, Client
 from ui import HAS_TUI, meta, new_session, read_user, stream_printer
@@ -53,8 +54,12 @@ OPTIONS = (
     ("keep_thinking", ("--no-keep-thinking",),
      {"dest": "keep_thinking", "action": "store_false", "default": True,
       "help": "drop thinking from history (saves context, breaks the slot cache)"}),
+    ("tui", ("--tui",),
+     {"action": "store_true", "default": False,
+      "help": "multi-line prompt_toolkit input (it takes the mouse: no console selection, and a click pauses output)"}),
     ("no_tui", ("--no-tui",),
-     {"action": "store_true", "help": "single-line input + /paste"}),
+     {"action": "store_true",
+      "help": "single-line input + /paste (the default: the console keeps its own mouse selection)"}),
     ("once", ("--once",),
      {"metavar": "QUESTION", "default": None,
       "help": "non-interactive: ask this question and exit"}),
@@ -520,8 +525,17 @@ def main(argv=None):
     log("thinking: " + ("server default" if think is None else "on" if think else "off")
         + (f", effort {a.effort}" if a.effort else ""))
     chat = Chat(a, client, sys_prompt, think)
-    use_tui = HAS_TUI and sys.stdin.isatty() and not a.no_tui
-    chat.psession = new_session() if use_tui else None
+    use_tui = bool(a.tui) and not a.no_tui and HAS_TUI and sys.stdin.isatty()
+    chat.psession = None
+    if use_tui:
+        try:
+            chat.psession = new_session()
+        except Exception as e:                  # a console prompt_toolkit cannot drive (no screen buffer, a host that took it)
+            log(f"[WARN] the multi-line prompt did not start ({type(e).__name__}); single-line input")
+            use_tui = False
+    ui.PLAIN = not use_tui                      # read_user never builds a session of its own behind the decision above
+    log("input: single line (the console's own mouse selection and copy work; /paste for a long text)" if not use_tui
+        else "input: multi-line (Enter sends, Esc+Enter newline; Ctrl+Insert copies, Shift+Insert pastes)")
     chat.resume()
     return chat.run()
 

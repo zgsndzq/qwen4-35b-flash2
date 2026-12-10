@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Input and display; prompt_toolkit is optional."""
 
+import os
 import sys
 import time
 
@@ -29,8 +30,86 @@ except ImportError:
     HAS_TUI = False
 
 
+# The clipboard goes through the Win32 API, not the terminal's own copy mode: Windows Terminal's settings.json and the
+# console's QuickEdit are per-PC state (a C: cleanup took them here, and selecting text stopped copying).  The keys this
+# project documents then work on any console, and nothing depends on how the terminal is configured.
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+
+
+def _clip_api():
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.GetClipboardData.restype = wintypes.HANDLE
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalLock.restype = wintypes.LPVOID
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        return ctypes, user32, kernel32
+    except Exception:                                   # no ctypes, or no Win32: the keys stay unbound
+        return None
+
+
+def clip_copy(text: str) -> bool:
+    """Put `text` on the Windows clipboard. True when it got there."""
+    api = _clip_api()
+    if api is None or text is None:
+        return False
+    ctypes, user32, kernel32 = api
+    data = text.encode("utf-16-le") + b"\x00\x00"
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        user32.EmptyClipboard()
+        handle = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(handle)
+        return bool(user32.SetClipboardData(_CF_UNICODETEXT, handle))   # the clipboard owns the block after this
+    finally:
+        user32.CloseClipboard()
+
+
+def clip_paste() -> str:
+    """The Windows clipboard's text ("" when there is none)."""
+    api = _clip_api()
+    if api is None:
+        return ""
+    ctypes, user32, kernel32 = api
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(_CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
 def _make_bindings():
-    """Enter submits, Esc+Enter inserts a newline (the default is the reverse)."""
+    """Enter submits, Esc+Enter inserts a newline (the default is the reverse); the clipboard keys do not depend on the
+    terminal: Ctrl+Insert copies (the selection, or the whole prompt when nothing is selected), Shift+Insert or Ctrl+V
+    pastes."""
     from prompt_toolkit.filters import emacs_insert_mode, vi_insert_mode
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.key_binding.bindings.named_commands import get_by_name
@@ -46,12 +125,36 @@ def _make_bindings():
     def _newline(event):
         event.current_buffer.insert_text("\n")
 
+    @kb.add("c-insert")
+    def _copy(event):
+        buf = event.current_buffer
+        sel = buf.document.selection
+        text = buf.document.text[sel.start:sel.end] if sel else buf.text
+        if not text:
+            return
+        ok = clip_copy(text)
+        if hasattr(event.app, "print_text"):
+            event.app.print_text(f"\n[copied {len(text)} characters]\n" if ok else
+                                 "\n[the clipboard did not take it: use the terminal's own copy]\n")
+
+    @kb.add("s-insert")
+    @kb.add("c-v")
+    def _paste(event):
+        text = clip_paste()
+        if text:
+            event.current_buffer.insert_text(text)
+
     return kb
 
 
 def new_session():
     return PromptSession(multiline=True, history=InMemoryHistory(),
-                         key_bindings=_make_bindings())
+                         key_bindings=_make_bindings(), mouse_support=True)
+
+
+#: set when the multi-line prompt could not start (chat.py): every read is single-line from then on, never a second try
+PLAIN = False
+
 
 
 def _read_plain(prompt="you> "):
@@ -71,7 +174,7 @@ def _read_plain(prompt="you> "):
 
 def read_user(session=None, prompt="you> "):
     """Single entry point: TUI multiline when available, /paste otherwise."""
-    if not (HAS_TUI and sys.stdin.isatty()):
+    if PLAIN or session is None and not (HAS_TUI and sys.stdin.isatty()):
         return _read_plain(prompt)
     ps = session or new_session()
     while True:

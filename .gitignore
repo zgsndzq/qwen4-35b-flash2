@@ -30,6 +30,11 @@ td.log
 /.venv/
 /terminal/build/
 /build/
+# bin/: the engine runtime this machine runs (strata.exe, strata-vision.exe and
+# the CUDA/MSVC DLLs, ~800 MB). Not source, and strata.exe is 101.6 MiB, over
+# GitHub's 100 MiB file limit. `python qwen4/tools/build_qwen4.py` stages it,
+# scripts/build_runtime.py packs it, release/ and HF carry it.
+/bin/
 /engine/third_party/llama.cpp
 /terminal/third_party/llama.cpp
 /terminal/models/

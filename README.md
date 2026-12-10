@@ -30,50 +30,43 @@ sha256 `ce46f02a9936e0b9ae19d11bb9b4b938f36654ae2870ad69a5f961ccedacf357`
 
 ### How to use the release
 
-The zip carries the compiled engine, the CUDA runtime DLLs, the server and the
-terminal chat client. No CUDA toolkit, no MSVC, no engine build.
+The zip carries the compiled engine, the CUDA runtime DLLs, the picture reader,
+the server and the terminal chat client. No CUDA toolkit, no MSVC, no engine
+build.
 
 1. **Unzip** it anywhere you can write.
-2. **Get the weights** — 28.7 GB, two repositories:
+2. **Get the weights** — 28.7 GB, one repository, into `models\`:
 
    ```bat
-   hf download SuperLogic/Qwen4-35B-A3B-GGUF-Flash2 --local-dir models\qwen4 ^
+   hf download SuperLogic/Qwen4-35B-A3B-GGUF-Flash2 --local-dir models ^
      --include "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf" ^
+               "mmproj-BF16.gguf" ^
                "packs/*" ^
                "dflash2/dflash2-q4_0-sel4.pack" ^
                "dflash2/expert-profile-40x256.bin" ^
-               "mmproj-BF16.gguf"
-
-   hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --local-dir models\qwen4\standard ^
-     --include "*00002-of-00002.gguf"
+               "standard/*00002-of-00002.gguf"
    ```
 
-3. **Point the config at them** — `configs\llmserver-qwen4.json`, six paths:
+   The shipped config already points at exactly that layout — nothing to edit.
 
-   ```
-   --pack            <dir>\packs\qwen4-gsq-iq3xxs
-   --native          <dir>\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf
-   --ple-gguf        <dir>\standard\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf
-   --expert-profile  <dir>\dflash2\expert-profile-40x256.bin
-   "tokenizer"       <dir>\packs\qwen4-gsq-iq3xxs\tokenizer
-   "dflash2.pack"    <dir>\dflash2\dflash2-q4_0-sel4.pack
-   ```
-
-4. **Install the Python side** — Python 3.12+ (3.14.3 tested):
+3. **Install the Python side** — Python 3.12+ (3.14.3 tested):
 
    ```bat
    pip install -r run\terminal\requirements.txt
+equirements.txt
    ```
 
-5. **Run** — double-click `llmserver.bat`, then `run\llmchat\llmchat.bat` to chat.
+4. **Run** — double-click `llmserver.bat`, then `run\llmchat\llmchat.bat` to chat.
    The server answers on `http://127.0.0.1:18080/v1` (OpenAI) and `/v1/messages`
    (Anthropic); `http://127.0.0.1:18080/` opens a browser chat. The first start
    fills the expert cache (~3 GiB) and is slow for a minute or two — normal.
 
-Keep `--prefill auto:2048` as shipped. On the 8 GB card the engine's auto planner
-may pick an 8192-token chunk; if the start fails with
-`prefill: host buffers or events for a chunk of 8192 tokens`, set a number
-instead of auto (`--prefill 6144` worked here, at the same prefill speed).
+`--prefill 6144` is a number, not `auto`, on purpose. The auto planner sizes the
+chunk for a 32K prompt and picked 7168-8192 here; with a 2760-slot expert cache
+that leaves the 8 GB card short of VRAM and the start dies in
+`prefill: host buffers or events for a chunk of 7168 tokens`. 6144 is the
+fused-kernel threshold (39 of 40 layers run fused) and measures the same prefill
+speed as 7168, so nothing is lost by pinning it.
 
 ### The config
 
@@ -86,9 +79,9 @@ instead of auto (`--prefill 6144` worked here, at the same prefill speed).
     "--ple-io", "direct",
     "--kv", "fp16", "--kv-resident", "8192", "--max-context", "131072",
     "--expert-cache", "6000", "--expert-cache-per-layer",
-    "--vram-reserve-mib", "812", "--ram-experts-gb", "12", "--mmap-experts",
+    "--vram-reserve-mib", "900", "--ram-experts-gb", "12", "--mmap-experts",
     "--expert-profile", ".../expert-profile-40x256.bin",
-    "--prefill", "auto:2048",
+    "--prefill", "6144",
     "--suffix-draft", "4", "--lookup-chain", "4",
     "--lookup-sizes", "4,8", "--lookup-max-t", "8", "--spec", "6"
   ],
@@ -104,7 +97,7 @@ instead of auto (`--prefill 6144` worked here, at the same prefill speed).
 | 2 | K/V body in pinned RAM | `--kv-resident 8192` | 173 MiB stays in VRAM, 2.5 GiB in host RAM; slots **845 → 3,169** |
 | 3 | K/V stays fp16 | `--kv fp16` | int8 runs attention off the tensor cores: **59.7 vs 49.0** on the same prompt |
 | 4 | All experts in RAM | `--ram-experts-gb 12` | 11.3 GiB covered → **0 disk reads** |
-| 5 | ~300 MiB of VRAM kept free | `--vram-reserve-mib 812` | 0 MiB free makes WDDM page; spare VRAM beats spare slots |
+| 5 | ~900 MiB of VRAM kept free | `--vram-reserve-mib 900` | 0 MiB free makes WDDM page; spare VRAM beats spare slots. At 812 the cache grew to 2760 slots and the 7168-token prefill ring no longer fitted |
 | 6 | Draft confidence 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 drifts on Qwen4; 0.7 rejects the bad windows at no speed cost. It must sit in `user_args` — `drafting.apply` strips `--draft-conf` from `args` and refills it from a VRAM-based table |
 | 7 | Two-level drafting | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | Acceptance **60–68%** |
 
@@ -172,6 +165,7 @@ VS，不用编译**，只差模型和 Python 依赖。
 
    ```bat
    pip install -r run\terminal\requirements.txt
+equirements.txt
    ```
 
 5. **双击两个 bat**：`llmserver.bat` 起服务，`run\llmchat\llmchat.bat` 聊天。服务在
@@ -179,9 +173,10 @@ VS，不用编译**，只差模型和 Python 依赖。
    浏览器打开 `http://127.0.0.1:18080/` 直接聊。首次启动要填专家缓存（约 3 GiB），
    机器会卡一两分钟，属正常。
 
-`--prefill auto:2048` 保持出厂值。这张 8GB 卡上 auto 可能会挑到 8192 的 chunk，如果启动报
-`prefill: host buffers or events for a chunk of 8192 tokens`，就写死一个数字
-（本机 `--prefill 6144` 能起，填充速度一样）。
+`--prefill 6144` 是写死的数字，不是 `auto`。auto 按 32K prompt 规划，在这张卡上会挑
+7168-8192；配上 2760 槽的专家缓存，8GB 显存不够，启动死在
+`prefill: host buffers or events for a chunk of 7168 tokens`。6144 是 fused kernel 的门槛
+（40 层里 39 层走融合内核），填充速度与 7168 实测相同，压住它不损失什么。
 
 ### 关键改动
 
@@ -191,12 +186,12 @@ VS，不用编译**，只差模型和 Python 依赖。
 | 2 | KV 主体进 pinned RAM | `--kv-resident 8192` | 显存只留 173 MiB，2.5 GiB 在内存；槽 **845 → 3169** |
 | 3 | KV 保持 fp16 | `--kv fp16` | int8 不走 tensor core：同 prompt **59.7 vs 49.0** |
 | 4 | 卡外专家全部驻留 | `--ram-experts-gb 12` | 覆盖 11.3 GiB → **0 次读盘** |
-| 5 | 显存留 ~300 MiB | `--vram-reserve-mib 812` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱 |
+| 5 | 显存留 ~900 MiB | `--vram-reserve-mib 900` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱。812 时槽涨到 2760，7168 token 的 prefill 环就放不下了 |
 | 6 | 草稿置信度 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 在 Qwen4 上会偏离，0.7 拒掉坏窗口且不掉速。必须放 `user_args`——`drafting.apply` 会把 `args` 里的值剥掉，再按显存估算重填 |
 | 7 | 文本级双草稿 | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | 接受率 **60–68%** |
 
 死路：`--kv-grow` 不能和 `--ram-experts-gb` 共存；MTP 头在这张卡上实吃 **1991 MiB**；
-8192 token 的 prefill chunk 装不下。
+`auto` 会把 prefill chunk 放大到 7168-8192，8 GB 卡上 prefill 环形缓冲装不下，必须写死 `--prefill 6144`。
 
 ### 运行环境需求
 
