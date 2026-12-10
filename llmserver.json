@@ -1,5 +1,5 @@
 {
-  "exe": "E:/qwen4/artifacts/strata-qwen4-25b3d0494-avx.exe",
+  "exe": "E:/qwen4/artifacts/strata-qwen4-38bb9a779-avx.exe",
   "cwd": "E:/qwen4/src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
@@ -79,5 +79,13 @@
     "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
     "family": "qwen4",
     "tap": "block-input"
+  },
+  "vision": {
+    "exe": "E:/qwen4/artifacts/strata-vision.exe",
+    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "gpu": false,
+    "max_tokens": 300,
+    "threads": 16
   }
 }
