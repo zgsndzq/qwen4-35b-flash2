@@ -1,9 +1,9 @@
-# qwen4-local vendor record
+# qwen4 vendor record
 
 - Upstream: `Niko1221/Strata`
 - Base commit: `3c18849d` (main, 2026-12-08)
 - Engine version: `0.1.75.2`
-- Local branch: `qwen4-local`
+- Local branch: `main` (this repo); engine arrives via `upstream-niko`, not a fork branch
 - Golden fallback: `E:/qwen4/artifacts/strata-0.1.75.2-avx-golden-20261207.exe`
   (known good: 76.6 tok/s at 32K, fp16 KV, DFlash2)
 
@@ -27,7 +27,7 @@ tracking them; flip one to `1` only when a patch is actually applied.
 ## Build
 
 ```bat
-cd E:\qwen4\strata
+cd E:\qwen4\run
 python qwen4\tools\check_features.py --verbose
 python qwen4\tools\build_qwen4.py
 ```
@@ -37,17 +37,17 @@ artifact and a `.BUILD.json` manifest to `E:/qwen4/artifacts/`.
 
 ## Update rule
 
-1. `git fetch origin && git log --oneline main..origin/main`
+1. `git fetch upstream-niko && git log --oneline main..upstream-niko/main`
 2. Only follow `engine/src/program/generate.cpp`, `engine/src/prefill/*`,
    `engine/src/kernels/cuda/*`, `engine/CMakeLists.txt`.
-3. Rebase `qwen4-local` on the pinned commit, or cherry-pick the two patches
-   above if they are still outside main.
+3. `git checkout upstream-niko/main -- engine/` (engine only), or merge the
+   whole tree and keep `terminal/` ours.
 4. Run `check_features.py --verbose`; every switch must still have a reader.
 5. Build, then compare 3K / 45K / 128K prefill and decode against the golden
    binary. Do not overwrite the golden binary.
 
 ## Launch numbers
 
-They do not live here. `E:/qwen4/run/llmserver-qwen4-alesha.json` is the
-current profile; `llmserver-qwen4-poly-iq4.json` is the frozen no-draft
-fallback.
+They do not live here. `llmserver.json` is the current profile;
+`llmserver-qwen4-poly-iq4.json` is the frozen no-draft fallback (its binary was
+deleted with `run/engine-loop/`, so its `exe` path needs fixing first).
