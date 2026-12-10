@@ -4,7 +4,7 @@ Our part of the single tree in this repo. The engine and the server stay as
 close to upstream as possible; everything ours lives here.
 
 ```
-run/                          the one source repo, origin = zgsndzq/qwen4-35b-flash2
+src/                          the one source repo, origin = zgsndzq/qwen4-35b-flash2
   engine/                     upstream engine tree (Niko1221/Strata main)
   terminal/                   server + CLI, upstream tree with our edits
   qwen4/                      this directory
