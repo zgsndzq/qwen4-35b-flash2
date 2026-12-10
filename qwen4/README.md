@@ -26,7 +26,7 @@ Upstreams are remotes, not second checkouts: `origin` is ours,
 ## Build
 
 ```bat
-cd E:\qwen4\run
+cd E:\qwen4\src
 python qwen4\tools\check_features.py --verbose
 python qwen4\tools\build_qwen4.py
 ```
