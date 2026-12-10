@@ -731,10 +731,35 @@ bool SuffixDrafter::v2_default() {
     return g_sfx_v2_default != 0;
 }
 
+namespace {
+// qwen4-local: copy-paste drafter tuning. All eight knobs are env-gated so a
+// single binary can scan configurations without a rebuild. Defaults are the
+// TensorFold cabb6ad1e ("maximal") recipe; unset -> maximally tuned, set to
+// the upstream values to shrink back.
+int qwen4_env_int(const char* key, int fallback, int lo, int hi) {
+    if (const char* e = std::getenv(key); e != nullptr && e[0] != '\0') {
+        int v = std::atoi(e);
+        return std::max(lo, std::min(hi, v));
+    }
+    return fallback;
+}
+}  // namespace
+
 SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_tokens)
-    : min_match_(std::max(3, min_match)), max_match_(std::max(min_match, max_match)) {
+    : min_match_(std::max(1,
+          std::getenv("QWEN4_SUFFIX_MIN_MATCH") ? qwen4_env_int("QWEN4_SUFFIX_MIN_MATCH", min_match > 0 ? min_match : 3, 1, 64)
+                                               : (min_match > 0 ? min_match : 3))),
+      max_match_(0) {
+    const int mm = min_match_;
+    const int mx = std::getenv("QWEN4_SUFFIX_MAX_MATCH")
+        ? qwen4_env_int("QWEN4_SUFFIX_MAX_MATCH", max_match > 0 ? max_match : 64, 1, 512)
+        : (max_match > 0 ? max_match : 64);
+    max_match_ = std::max(mm, mx);
     v2_ = v2_default();
-    ways_ = v2_ ? WAYS : 4;
+    // QWEN4_SUFFIX_WAYS unset -> upstream value (v2 ? 16 : 4); set 4/8/16 to scan.
+    ways_ = std::getenv("QWEN4_SUFFIX_WAYS")
+        ? qwen4_env_int("QWEN4_SUFFIX_WAYS", v2_ ? WAYS : 4, 2, WAYS)
+        : (v2_ ? WAYS : 4);
     size_t cap = 1;
     while (cap < capacity_tokens * 2) cap <<= 1;          // load factor <= 0.5 at the nominal capacity
     table_.assign(cap, Slot{});
@@ -821,9 +846,9 @@ void SuffixDrafter::append(const int32_t* tokens, size_t n) {
         }
         if (v2_ && end >= 5) {
             if (Slot* s6 = find_slot(table6_, key6_at(end), true)) {
-                for (int w = WAYS - 1; w > 0; --w) s6->pos[w] = s6->pos[w - 1];
+                for (int w = ways_ - 1; w > 0; --w) s6->pos[w] = s6->pos[w - 1];
                 s6->pos[0] = (uint32_t) end;
-                if (s6->n < WAYS) ++s6->n;
+                if (s6->n < ways_) ++s6->n;
             }
         }
     }

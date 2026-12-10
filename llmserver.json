@@ -3,7 +3,7 @@
   "cwd": "E:/qwen4/src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
+  "display_name": "Qwen4 IQ3_XXS Alesha: WIN64 copy-drafter (WAYS16/min3/max128/buckets4, lookup12)",
   "drafting": "dflash2",
   "vram_elastic": false,
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
@@ -24,7 +24,11 @@
   "env": {
     "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
     "CUDA_VISIBLE_DEVICES": "0",
-    "STRATA_RESIDENT_HEADROOM_GIB": "1"
+    "STRATA_RESIDENT_HEADROOM_GIB": "1",
+    "QWEN4_SUFFIX_WAYS": "16",
+    "QWEN4_SUFFIX_MIN_MATCH": "3",
+    "QWEN4_SUFFIX_MAX_MATCH": "128",
+    "QWEN4_DRAFT_BUCKETS": "0"
   },
   "user_args": [
     "--draft-conf",
@@ -66,11 +70,11 @@
     "--lookup-chain",
     "4",
     "--lookup-max-t",
-    "8",
+    "12",
     "--lookup-sizes",
-    "4,8",
+    "4,8,12",
     "--spec",
-    "6",
+    "8",
     "--vision"
   ],
   "slot_save_path": "E:/qwen4/models/sessions-alesha",

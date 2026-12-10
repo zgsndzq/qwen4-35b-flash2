@@ -49,7 +49,9 @@ std::string shadow_json_escape(const std::string& raw);
 
 class SuffixDrafter {
 public:
-    static constexpr int WAYS = 8;
+    // qwen4-local: the slot array is sized to the widest tunable so one binary
+    // can scan ways=4/8/16 at runtime via QWEN4_SUFFIX_WAYS. Upstream fixes 8.
+    static constexpr int WAYS = 16;
 
     explicit SuffixDrafter(int min_match = 3, int max_match = 32, size_t capacity_tokens = 1u << 19);
 

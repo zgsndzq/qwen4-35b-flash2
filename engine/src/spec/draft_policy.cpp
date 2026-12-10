@@ -30,7 +30,24 @@ constexpr double kCalDecay = 0.995;   // the MTP probability -> acceptance table
 constexpr double kDecay = 0.97;       // lookup counts: older windows fade
 // Before a bucket has data: the longer the match, the likelier its continuation (llama.cpp's lookup decoding gates
 // on the same thing); worth 4 observations, so a few real windows override it
-constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96};
+// qwen4-local: bucket count and priors are env-gated (one binary scans the
+// TensorFold cabb6ad1e tuning). Unset = upstream 4 buckets / original priors.
+// QWEN4_DRAFT_BUCKETS=5 enables the extra >=48 bucket and its 0.985 prior.
+namespace {
+int qwen4_buckets() {
+    if (const char* e = std::getenv("QWEN4_DRAFT_BUCKETS"); e != nullptr && e[0] != '\0') {
+        int v = std::atoi(e);
+        return (v == 5) ? 5 : 4;
+    }
+    return 4;
+}
+double qwen4_prior(int b) {
+    static const double base[5] = {0.75, 0.88, 0.93, 0.96, 0.96};
+    static const double tuned[5] = {0.72, 0.88, 0.95, 0.97, 0.985};
+    const bool t = qwen4_buckets() == 5;
+    return (t ? tuned : base)[std::max(0, std::min(4, b))];
+}
+}  // namespace
 constexpr double kPriorN = 4.0;
 constexpr int kProbes = 3;       // a lookup window size is tried this often before its guessed cost can veto it
 // A size not measured for this many rounds is tried again when a confident lookup could use it: its cost was set in
@@ -495,12 +512,15 @@ int DraftPolicy::fit(int t) const {
 }
 
 int DraftPolicy::bucket(int match) {
+    if (qwen4_buckets() == 5) {
+        return match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : match < 48 ? 3 : 4;
+    }
     return match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : 3;
 }
 
 double DraftPolicy::lookup_rate(int match) const {
     const int b = bucket(match);
-    return (ok_[b] + kPriorN * kPriorQ[b]) / (ok_[b] + bad_[b] + kPriorN);
+    return (ok_[b] + kPriorN * qwen4_prior(b)) / (ok_[b] + bad_[b] + kPriorN);
 }
 
 double DraftPolicy::cost_ms(int t) const {
@@ -1012,7 +1032,8 @@ bool DraftPolicy::keep_draft(ChainState& st, int idx, float p, int cap) const {
 
 double DraftPolicy::chain_rate(int match) const {
     // prior: a chained draft is a lookup continuing the MTP's drafts - weaker evidence than a plain match of that length
-    constexpr double kChainPrior[kBuckets] = {0.45, 0.65, 0.8, 0.9};
+    // qwen4-local: 5th bucket (0.95) only reachable when QWEN4_DRAFT_BUCKETS=5.
+    static const double kChainPrior[kBuckets] = {0.45, 0.65, 0.8, 0.9, 0.95};
     const int b = bucket(match);
     return (cok_[b] + kPriorN * kChainPrior[b]) / (cok_[b] + cbad_[b] + kPriorN);
 }
