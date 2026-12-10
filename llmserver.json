@@ -1,13 +1,13 @@
 {
   "exe": "E:/qwen4/artifacts/strata-qwen4-25b3d0494-avx.exe",
-  "cwd": "E:/qwen4/run",
+  "cwd": "E:/qwen4/src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
   "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
   "drafting": "dflash2",
   "vram_elastic": false,
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
-  "log": "E:/qwen4/run/logs/strata-alesha-v2.log",
+  "log": "E:/qwen4/src/logs/strata-alesha-v2.log",
   "reasoning_effort": "low",
   "reasoning_budget_tokens": 4096,
   "sampling": {
