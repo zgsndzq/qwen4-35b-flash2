@@ -1,0 +1,89 @@
+{
+  "exe": "bin/strata.exe",
+  "cwd": "E:/qwen4/src",
+  "port": 18080,
+  "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
+  "display_name": "Qwen4 IQ3_XXS alesha: fp16 KV (kv-resident 8192) + per-layer 68x40, 128K ctx, DFlash2",
+  "drafting": "dflash2",
+  "vram_elastic": false,
+  "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
+  "log": "E:/qwen4/src/logs/strata-alesha-v2.log",
+  "reasoning_effort": "low",
+  "reasoning_budget_tokens": 4096,
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.01,
+    "presence_penalty": 0.0
+  },
+  "lib_dirs": [
+    "E:/qwen4/src/bin"
+  ],
+  "env": {
+    "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+    "CUDA_VISIBLE_DEVICES": "0",
+    "STRATA_RESIDENT_HEADROOM_GIB": "1"
+  },
+  "user_args": [
+    "--draft-conf",
+    "0.7"
+  ],
+  "args": [
+    "--pack",
+    "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs",
+    "--native",
+    "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "--ple-gguf",
+    "E:/qwen4/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+    "--ple-io",
+    "direct",
+    "--kv",
+    "fp16",
+    "--kv-resident",
+    "8192",
+    "--max-context",
+    "131072",
+    "--vram-reserve-mib",
+    "900",
+    "--expert-profile",
+    "E:/qwen4/models/dflash2/expert-profile-40x256.bin",
+    "--expert-cache",
+    "6000",
+    "--expert-cache-per-layer",
+    "--mmap-experts",
+    "--ram-experts-gb",
+    "12",
+    "--prefill",
+    "6144",
+    "--conversation-cache-mib",
+    "0",
+    "--conversation-cache-min-free-mib",
+    "0",
+    "--suffix-draft",
+    "4",
+    "--lookup-chain",
+    "4",
+    "--lookup-max-t",
+    "8",
+    "--lookup-sizes",
+    "4,8",
+    "--spec",
+    "6",
+    "--vision"
+  ],
+  "slot_save_path": "E:/qwen4/models/sessions-alesha",
+  "vision": {
+    "exe": "bin/strata-vision.exe",
+    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "gpu": false,
+    "max_tokens": 300,
+    "threads": 6
+  },
+  "dflash2": {
+    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
+  }
+}
