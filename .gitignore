@@ -134,3 +134,6 @@ engine-loop/
 # experiment scratch (probe configs, patch scripts) and config backups
 smoke/
 config-backup-*/
+
+# chat sessions written by our own testing: local state, never part of a release
+/llmchat/data/
