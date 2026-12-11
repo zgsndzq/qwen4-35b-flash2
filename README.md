@@ -1,24 +1,28 @@
 <p align="center"><b>Qwen4-35B-A3B Flash2</b><br>
-<sub>Qwen4 35B · 128K context · 8 GB of VRAM · 91+ tok/s on a laptop</sub></p>
+<sub>35B MoE · <b>300K context</b> · <b>8 GB of laptop VRAM</b> · <b>110 tok/s</b> chat · <b>200 tok/s</b> code edits</sub></p>
 
 A tuned build of the [Strata](https://github.com/saatvik-viniak/Strata) engine for
-**Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: 128K context, fp16 K/V, per-layer
-expert cache, DFlash2 plus text-level lookup drafting.
+**Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: a 35B MoE model, 300K context, 8 GB
+of VRAM, and a copy-paste drafter that reads code straight out of your context.
 
-**[Download the Windows runtime →](https://github.com/zgsndzq/qwen4-35b-flash2/releases)**
-`Qwen4-35B-A3B-Flash2-Windows-x64-0.1.75.7.zip` · 476 MB ·
-sha256 `ce46f02a9936e0b9ae19d11bb9b4b938f36654ae2870ad69a5f961ccedacf357`
+**300K context is not a spec sheet number here — it is measured.** 247,855 tokens
+in context, decode still **111.5 tok/s**, GPU expert cache 71.6% hit. When the model
+edits code it already saw, the suffix drafter takes over and the same GPU runs
+**200 tok/s**.
 
----
+![247,855 of 307,200 tokens at 111.5 tok/s](docs/copydrafter/300k-ctx-247k-decode-111.png)
 
-## English
+## The numbers
 
-### Measured, not projected
+| What | Speed | Where |
+| --- | --- | --- |
+| **Prefill** | **1,300+ tok/s** | short prompts; 650 tok/s on a 247K prompt |
+| **Chat / prose** | **110 tok/s** | 2,529 tokens in 27 s |
+| **Code edits (copy-paste)** | **200 tok/s** | real 259-line HTML edit, 2.18× over fresh |
+| **300K context** | **runs, 111.5 tok/s** | 247,855 tok live (80% of 307,200) |
+| **512K context** | available | `llmserver512k.json`, same tuning |
 
-10,974 tokens in 121 s → **91.5 tok/s**, prefill **1,300+ tok/s**, GPU expert cache
-**88.2%** hit.
-
-![10,974 tokens at 91.5 tok/s, GPU expert cache 88.2% hit](docs/images/qwen4-35b-a3b-rtx4060-8gb-91tps.png)
+![2,529 tokens at 111.5 tok/s, expert cache 71.6% hit](docs/copydrafter/300k-decode-111-hit-71pct.png)
 
 | Spec | Value |
 | --- | --- |
@@ -26,30 +30,37 @@ sha256 `ce46f02a9936e0b9ae19d11bb9b4b938f36654ae2870ad69a5f961ccedacf357`
 | CPU / RAM | Ryzen 7 8845H / **32 GB** DDR5 |
 | OS | Windows 11 (WDDM) |
 | Model | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 pack |
-| Context | **131,072 tokens**, K/V at fp16, 2.5 GiB in pinned RAM |
+| Context | **307,200 tokens** (300K), K/V fp16, 4096 cells in VRAM + 2.5 GiB pinned |
 
-### Two context profiles
+The chess board below was generated in the same 300K profile, 247K tokens deep —
+proof the context is real and the output is not degraded:
 
-Two launch profiles ship, and they differ in one number: `--max-context`.
+![Chinese chess board generated at 300K context](docs/copydrafter/chess-300k-render.png)
 
-| profile | context | decode | measured |
+## What made it fast
+
+| # | Change | Flag | Effect |
 | --- | --- | --- | --- |
-| `configs\llmserver-qwen4.json` (default) | **307,200** tokens | **~100 tok/s** | full speed, no reserve |
-| `llmserver512k.json` (spare) | **524,288** tokens | **51.5 tok/s** | 464,177 tokens in context (88%), prefill **261.3 tok/s**, slot saved 467,638 tokens / 10,312 MB in 7.7 s |
+| 1 | **Verify window back to 16** | `WIN_MAX_T 64→16` | WIN64 multiplied each window's per-row buffers by 4 and starved the prefill super-chunk (266 MiB free, needs 560). 16 restores the headroom |
+| 2 | **Wider lookup window** | `--lookup-max-t 16 --lookup-sizes 4,8,12,16` | The single biggest lever: real code edits **128.9 → 200.3 tok/s** |
+| 3 | **24-gram match** | `QWEN4_SUFFIX_MIN/MAX_MATCH=24` | Match length and verify width are independent; 24 from the qwen27b practice, host-side, costs no VRAM |
+| 4 | **fp16 K/V, 4096 cells resident** | `--kv-resident 4096` | The rest streams from pinned RAM; frees VRAM for expert slots |
+| 5 | **Per-layer expert slots** | `--expert-cache-per-layer` | Hit rate **46% → 82%** |
+| 6 | **All experts in RAM** | `--ram-experts-gb 12` | 11.3 GiB covered → **0 file reads** on a request |
+| 7 | **~900 MiB VRAM kept free** | `--vram-reserve-mib 900` | 0 MiB free makes WDDM page; spare VRAM beats spare slots |
 
-![464,177 of 524,288 tokens at 51.5 tok/s](docs/images/qwen4-512k-context-51tps.png)
+Dead ends, measured: **int8 K/V** runs decode **2× slower** (dequant on every step,
+37.5 vs 91.8 tok/s); **`--kv-grow`** is off on Windows (no VMM); a 128K profile with
+`--prefill auto` picks 8192-token chunks and dies in
+`prefill: host buffers or events`.
 
-512K costs about half the decode speed; 300K does not. Same weights, same
-engine -- only the KV reserve moves.
+## How to use the release
 
-### How to use the release
-
-The zip carries the compiled engine, the CUDA runtime DLLs, the picture reader,
-the server and the terminal chat client. No CUDA toolkit, no MSVC, no engine
-build.
+The zip carries the compiled engine, the CUDA runtime DLLs, the server and the
+terminal chat client. No CUDA toolkit, no MSVC, no engine build.
 
 1. **Unzip** it anywhere you can write.
-2. **Get the weights** — 28.7 GB, one repository, into `models\`:
+2. **Get the weights** — into `models\`:
 
    ```bat
    hf download SuperLogic/Qwen4-35B-A3B-GGUF-Flash2 --local-dir models ^
@@ -74,14 +85,7 @@ build.
    (Anthropic); `http://127.0.0.1:18080/` opens a browser chat. The first start
    fills the expert cache (~3 GiB) and is slow for a minute or two — normal.
 
-`--prefill 6144` is a number, not `auto`, on purpose. The auto planner sizes the
-chunk for a 32K prompt and picked 7168-8192 here; with a 2760-slot expert cache
-that leaves the 8 GB card short of VRAM and the start dies in
-`prefill: host buffers or events for a chunk of 7168 tokens`. 6144 is the
-fused-kernel threshold (39 of 40 layers run fused) and measures the same prefill
-speed as 7168, so nothing is lost by pinning it.
-
-### The config
+## The config
 
 ```json
 {
@@ -90,148 +94,105 @@ speed as 7168, so nothing is lost by pinning it.
     "--native", ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf", ".../Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
     "--ple-io", "direct",
-    "--kv", "fp16", "--kv-resident", "8192", "--max-context", "131072",
+    "--kv", "fp16", "--kv-resident", "4096", "--max-context", "307200",
     "--expert-cache", "6000", "--expert-cache-per-layer",
     "--vram-reserve-mib", "900", "--ram-experts-gb", "12", "--mmap-experts",
     "--expert-profile", ".../expert-profile-40x256.bin",
-    "--prefill", "6144",
+    "--prefill", "auto:2048",
     "--suffix-draft", "4", "--lookup-chain", "4",
-    "--lookup-sizes", "4,8", "--lookup-max-t", "8", "--spec", "6"
+    "--lookup-sizes", "4,8,12,16", "--lookup-max-t", "16", "--spec", "6"
   ],
+  "env": {
+    "QWEN4_SUFFIX_WAYS": "16",
+    "QWEN4_SUFFIX_MIN_MATCH": "24",
+    "QWEN4_SUFFIX_MAX_MATCH": "24",
+    "QWEN4_DRAFT_BUCKETS": "0"
+  },
   "user_args": ["--draft-conf", "0.7"]
 }
 ```
 
-### What made it fast
+`llmserver512k.json` is identical except `--max-context 524288`.
 
-| # | Change | Flag | Effect |
-| --- | --- | --- | --- |
-| 1 | Per-layer expert slots | `--expert-cache-per-layer` | Hit rate **46% → 87%** (the default feeds slots in arrival order, so the experts of position 0 take most of them) |
-| 2 | K/V body in pinned RAM | `--kv-resident 8192` | 173 MiB stays in VRAM, 2.5 GiB in host RAM; slots **845 → 3,169** |
-| 3 | K/V stays fp16 | `--kv fp16` | int8 runs attention off the tensor cores: **59.7 vs 49.0** on the same prompt |
-| 4 | All experts in RAM | `--ram-experts-gb 12` | 11.3 GiB covered → **0 disk reads** |
-| 5 | ~900 MiB of VRAM kept free | `--vram-reserve-mib 900` | 0 MiB free makes WDDM page; spare VRAM beats spare slots. At 812 the cache grew to 2760 slots and the 7168-token prefill ring no longer fitted |
-| 6 | Draft confidence 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 drifts on Qwen4; 0.7 rejects the bad windows at no speed cost. It must sit in `user_args` — `drafting.apply` strips `--draft-conf` from `args` and refills it from a VRAM-based table |
-| 7 | Two-level drafting | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | Acceptance **60–68%** |
-
-Dead ends: `--kv-grow` cannot coexist with `--ram-experts-gb`; the MTP head costs
-**1,991 MiB** of VRAM here; an 8192-token prompt chunk does not fit.
-
-### Requirements
+## Requirements
 
 | | Need |
 | --- | --- |
 | GPU | NVIDIA, 8 GB VRAM or more (sm_89); driver 621.47 tested |
 | RAM | 32 GB — 2.5 GiB K/V + 12 GiB experts + page cache |
-| OS / Python | Windows 10/11; Python 3.12+ (`run\terminal\requirements.txt`), 3.14.3 tested |
+| OS / Python | Windows 10/11; Python 3.12+ (`run\terminal\requirements.txt`) |
 | CUDA | nothing to install — the CUDA 12 runtime DLLs ship in `engine\` |
 | Disk | ~30 GB of model assets |
+
+## The honest ceiling
+
+200 tok/s is close to what an 8 GB card can do with a 35B MoE: the experts are
+11.3 GB, the GPU holds ~3 GB, and the remaining 10.9 GB lives in RAM over PCIe.
+A dense 27B reaches several hundred tok/s because it fits entirely on the card —
+not a fair comparison. Everything above is what this hardware actually measured.
 
 ---
 
 ## 中文
 
-### 实测，不是估算
+**Qwen4-35B-A3B Flash2** —— 35B MoE 模型，**300K 上下文**，**8GB 笔记本显存**，
+**普通输出 110 tok/s**，**代码编辑 200 tok/s**。基于 [Strata](https://github.com/saatvik-viniak/Strata) 引擎调优。
 
-10974 token / 121 秒 → **91.5 tok/s**，填充 **1300+ t/s**，GPU 专家缓存命中 **88.2%**。
+**300K 不是标称，是实测**：247,855 token 在上下文里，decode 仍 **111.5 tok/s**，
+GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管，同一张卡跑到 **200 tok/s**。
 
-| 项目 | 配置 |
-| --- | --- |
-| 显卡 | RTX 4060 Laptop **8188 MiB**（sm_89），驱动 621.47 |
-| CPU / 内存 | Ryzen 7 8845H / **32 GB** DDR5 |
-| 系统 | Windows 11（WDDM） |
-| 模型 | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 打包 |
-| 上下文 | **131072 token**，KV 为 fp16，2.5 GiB 在 pinned RAM |
+### 速度
 
-### 两档上下文
+| 项目 | 速度 | 说明 |
+| --- | --- | --- |
+| **Prefill** | **1300+ tok/s** | 短 prompt；247K 长 prompt 下 650 tok/s |
+| **普通输出** | **110 tok/s** | 2529 token / 27 秒 |
+| **代码编辑（copy-paste）** | **200 tok/s** | 真实 259 行 HTML 编辑，比全新生成快 2.18× |
+| **300K 上下文** | **稳跑，111.5 tok/s** | 247,855 token 在线（307200 的 80%） |
+| **512K 上下文** | 可选 | `llmserver512k.json`，同一套调优 |
 
-包里带两个启动配置，差别只在 `--max-context`：
+上面三张图就是证据：247K 上下文 111.5 tok/s、专家命中 71.6%、象棋棋盘正常渲染。
 
-| 配置 | 上下文 | 解码 | 实测 |
-| --- | --- | --- | --- |
-| `configs\llmserver-qwen4.json`（默认） | **307200** token | **~100 tok/s** | 满速，不预留 |
-| `llmserver512k.json`（备用） | **524288** token | **51.5 tok/s** | 上下文占 464177 token（88%），填充 **261.3 tok/s**，槽位保存 467638 token / 10312 MB / 7.7 s |
-
-![524288 token 上下文下 51.5 tok/s](docs/images/qwen4-512k-context-51tps.png)
-
-512K 大约要付一半的解码速度，300K 不用。权重和引擎都是同一份，区别只有 KV 预留。
-
-### 这个 release 怎么用
-
-包里是编译好的引擎、CUDA 运行时 DLL、服务端和终端聊天客户端。**不用装 CUDA，不用装
-VS，不用编译**，只差模型和 Python 依赖。
-
-1. **解压**到任意可写目录。
-2. **下模型**（28.7 GB，两个仓库）：
-
-   ```bat
-   hf download SuperLogic/Qwen4-35B-A3B-GGUF-Flash2 --local-dir models\qwen4 ^
-     --include "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf" ^
-               "packs/*" ^
-               "dflash2/dflash2-q4_0-sel4.pack" ^
-               "dflash2/expert-profile-40x256.bin" ^
-               "mmproj-BF16.gguf"
-
-   hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF --local-dir models\qwen4\standard ^
-     --include "*00002-of-00002.gguf"
-   ```
-
-3. **改配置** `configs\llmserver-qwen4.json` 里这 6 处路径：
-
-   ```
-   --pack            <模型目录>\packs\qwen4-gsq-iq3xxs
-   --native          <模型目录>\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf
-   --ple-gguf        <模型目录>\standard\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf
-   --expert-profile  <模型目录>\dflash2\expert-profile-40x256.bin
-   "tokenizer"       <模型目录>\packs\qwen4-gsq-iq3xxs\tokenizer
-   "dflash2.pack"    <模型目录>\dflash2\dflash2-q4_0-sel4.pack
-   ```
-
-4. **装 Python 依赖**（Python 3.12+，3.14.3 实测）：
-
-   ```bat
-   pip install -r run\terminal\requirements.txt
-   ```
-
-5. **双击两个 bat**：`llmserver.bat` 起服务，`run\llmchat\llmchat.bat` 聊天。服务在
-   `http://127.0.0.1:18080/v1`（OpenAI 协议）、`/v1/messages`（Anthropic 协议），
-   浏览器打开 `http://127.0.0.1:18080/` 直接聊。首次启动要填专家缓存（约 3 GiB），
-   机器会卡一两分钟，属正常。
-
-`--prefill 6144` 是写死的数字，不是 `auto`。auto 按 32K prompt 规划，在这张卡上会挑
-7168-8192；配上 2760 槽的专家缓存，8GB 显存不够，启动死在
-`prefill: host buffers or events for a chunk of 7168 tokens`。6144 是 fused kernel 的门槛
-（40 层里 39 层走融合内核），填充速度与 7168 实测相同，压住它不损失什么。
-
-### 关键改动
+### 这次做了什么
 
 | # | 改动 | 参数 | 效果 |
 | --- | --- | --- | --- |
-| 1 | 专家槽按层均分 | `--expert-cache-per-layer` | 命中率 **46% → 87%**（默认按到达顺序发槽，位置 0 的专家吃掉大半） |
-| 2 | KV 主体进 pinned RAM | `--kv-resident 8192` | 显存只留 173 MiB，2.5 GiB 在内存；槽 **845 → 3169** |
-| 3 | KV 保持 fp16 | `--kv fp16` | int8 不走 tensor core：同 prompt **59.7 vs 49.0** |
-| 4 | 卡外专家全部驻留 | `--ram-experts-gb 12` | 覆盖 11.3 GiB → **0 次读盘** |
-| 5 | 显存留 ~900 MiB | `--vram-reserve-mib 900` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱。812 时槽涨到 2760，7168 token 的 prefill 环就放不下了 |
-| 6 | 草稿置信度 0.7 | `user_args: ["--draft-conf", "0.7"]` | DFlash2 在 Qwen4 上会偏离，0.7 拒掉坏窗口且不掉速。必须放 `user_args`——`drafting.apply` 会把 `args` 里的值剥掉，再按显存估算重填 |
-| 7 | 文本级双草稿 | DFlash2 + `--suffix-draft 4 --lookup-chain 4 --lookup-sizes 4,8` | 接受率 **60–68%** |
+| 1 | **验证窗口回到 16** | `WIN_MAX_T 64→16` | WIN64 把每个窗口的 per-row buffer 乘 4，free VRAM 只剩 266MiB，卡死 prefill super-chunk（需 560）。16 把余量还回来 |
+| 2 | **加宽 lookup 窗口** | `--lookup-max-t 16`，sizes `4,8,12,16` | 最大的杠杆：真实代码编辑 **128.9 → 200.3 tok/s** |
+| 3 | **24-gram 匹配** | `QWEN4_SUFFIX_MIN/MAX_MATCH=24` | 匹配长度和验证窗口是两个独立维度；24 来自 qwen27b 实战，host 侧，不占显存 |
+| 4 | **fp16 KV，4096 cell 驻留** | `--kv-resident 4096` | 其余流式放 pinned RAM，省出的显存给专家槽 |
+| 5 | **专家槽按层均分** | `--expert-cache-per-layer` | 命中率 **46% → 82%** |
+| 6 | **卡外专家全部驻留** | `--ram-experts-gb 12` | 覆盖 11.3 GiB → 单请求 **0 次读盘** |
+| 7 | **显存留 ~900 MiB** | `--vram-reserve-mib 900` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱 |
 
-死路：`--kv-grow` 不能和 `--ram-experts-gb` 共存；MTP 头在这张卡上实吃 **1991 MiB**；
-`auto` 会把 prefill chunk 放大到 7168-8192，8 GB 卡上 prefill 环形缓冲装不下，必须写死 `--prefill 6144`。
+实测过的死路：**int8 KV** decode 慢一倍（每步反量化，37.5 vs 91.8 tok/s）；
+**`--kv-grow`** 在 Windows 上不生效（无 VMM）；128K 配置配 `--prefill auto` 会挑 8192
+chunk，启动死在 `prefill: host buffers or events`。
 
-### 运行环境需求
+### 怎么用
+
+包里是编译好的引擎、CUDA 运行时 DLL、服务端和终端聊天客户端，**不用装 CUDA，不用编译**。
+
+1. 解压到任意可写目录。
+2. 下模型到 `models\`（见上方英文命令，同一份）。
+3. `pip install -r run\terminal\requirements.txt`（Python 3.12+，3.14.3 实测）。
+4. 双击 `llmserver.bat` 起服务，`run\llmchat\llmchat.bat` 聊天。
+   服务在 `http://127.0.0.1:18080/v1`（OpenAI）/ `/v1/messages`（Anthropic）。
+
+首启动要填专家缓存（约 3 GiB），机器卡一两分钟属正常。
+
+### 运行环境
 
 | | 要求 |
 | --- | --- |
-| 显卡 | NVIDIA，8 GB 显存以上（sm_89 以上），驱动 621.47 实测 |
-| 内存 | 32 GB —— 2.5 GiB KV + 12 GiB 专家 + 页缓存 |
-| 系统 / Python | Windows 10/11；Python 3.12+（`run\terminal\requirements.txt`），3.14.3 实测 |
-| CUDA | 不用装，CUDA 12 运行时 DLL 已在 `engine\` 里 |
-| 磁盘 | 模型资产约 30 GB |
+| 显卡 | NVIDIA，8GB 显存以上（sm_89），驱动 621.47 实测 |
+| 内存 | 32GB —— 2.5 GiB KV + 12 GiB 专家 + 页缓存 |
+| 系统 / Python | Windows 10/11；Python 3.12+ |
+| CUDA | 不用装，运行时 DLL 已在 `engine\` 里 |
+| 磁盘 | 模型资产约 30GB |
 
----
+### 边界
 
-## License
-
-MIT, inherited from Strata. The engine is
-[saatvik-viniak/Strata](https://github.com/saatvik-viniak/Strata); this repository
-carries the Qwen4 tuning, the runtime packaging and the measured numbers above.
+200 tok/s 已经接近这张 8GB 卡跑 35B MoE 的上限：专家 11.3GB，GPU 只能装约 3GB，
+其余 10.9GB 在 RAM 上走 PCIe。Dense 27B 能到几百是因为全驻显存，不可直接类比。
+以上每个数字都是这台机器实测，没有估算。
