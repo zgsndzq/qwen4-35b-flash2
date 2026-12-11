@@ -3,7 +3,7 @@
   "cwd": "E:/qwen4/src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
-  "display_name": "Qwen4 IQ3_XXS Alesha: WIN16 / fp16 KV streaming 4096 / 24-gram copy-drafter",
+  "display_name": "Qwen4 IQ3_XXS Alesha: 300K / fp16 KV 4096 / WIN16 / 24-gram copy-drafter",
   "drafting": "dflash2",
   "vram_elastic": false,
   "tokenizer": "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
