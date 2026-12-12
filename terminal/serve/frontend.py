@@ -62,6 +62,8 @@ class ChatTemplate:
                                             extensions=["jinja2.ext.loopcontrols", _GenerationExtension])
         env.filters["tojson"] = tojson
         env.globals["raise_exception"] = raise_exception
+        # STRATA_EFFORT_TIERS=1: the effort guidance sits at the end of the system block (KV prefix invariance); only the Qwen template reads it
+        env.globals["strata_effort_at_end"] = os.environ.get("STRATA_EFFORT_TIERS", "").strip().lower() in ("1", "true", "yes", "on")
         self.source = Path(path).read_text(encoding="utf-8")
         self._is_hy4 = "<tool_calls{}>" in self.source or "<\uff5creasoning_mode" in self.source
         self._is_inkling2 = "<|content_invoke_tool_json|>" in self.source or "tool_declare<|content_xml|>" in self.source

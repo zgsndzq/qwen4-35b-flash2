@@ -106,6 +106,10 @@ ANSWER_RESERVE_MIN = 512     # #984: the tokens kept for the answer when a think
 # phaseA-tests/rel0221/RESULTS-0221-THINKING.md.
 INKLING_BUDGET_BY_EFFORT = {"none": 1024, "minimal": 1024, "low": 2048, "medium": 4096, "high": 8192, "xhigh": 16384, "max": 16384}
 INKLING_ROOM_MIN_CAP = 16    # from this max_tokens on an Inkling reply keeps its share for the answer (the other families: ANSWER_ROOM_MIN_CAP)
+
+# Qwen's default thinking budget (tokens) at each reasoning_effort level, when neither the request nor the config names one
+# (STRATA_EFFORT_TIERS=1).  The template maps high to xhigh; an effort outside the table gets no default.
+QWEN_BUDGET_BY_EFFORT = {"low": 2048, "medium": 4096, "high": 16384, "xhigh": 16384}
 # What an Inkling reply says when truly nothing visible could be produced (never an empty string; finish_reason stays "length" / "stop").
 NO_ANSWER_LENGTH = ("[No answer: the model used all of the reply's token limit while thinking. Ask again with a higher max_tokens or a lower "
                     "thinking budget (reasoning_budget_tokens).]")

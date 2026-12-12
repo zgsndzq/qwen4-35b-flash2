@@ -67,11 +67,13 @@
         {%- set reasoning_instructions = 'Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.' %}
     {%- elif resolved_reasoning_effort == 'low' %}
         {%- set reasoning_instructions = 'Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.' %}
+    {%- elif resolved_reasoning_effort == 'medium' and strata_effort_at_end %}
+        {%- set reasoning_instructions = 'Reasoning effort is set to medium. Think as much as the task needs, without unnecessary elaboration.' %}
     {%- endif %}
 {%- endif %}
 {%- if tools and tools is iterable and tools is not mapping %}
     {{- '<|im_start|>system\n' }}
-    {%- if reasoning_instructions %}
+    {%- if reasoning_instructions and not strata_effort_at_end %}
         {{- reasoning_instructions + '\n\n' }}
     {%- endif %}
     {{- "# Tools\n\nYou have access to the following functions:\n\n<tools>" }}
@@ -84,10 +86,13 @@
     {%- if merged_system %}
         {{- '\n\n' + merged_system }}
     {%- endif %}
+    {%- if strata_effort_at_end and reasoning_instructions %}
+        {{- '\n\n' + reasoning_instructions }}
+    {%- endif %}
     {{- '<|im_end|>\n' }}
 {%- else %}
     {%- if merged_system %}
-        {{- '<|im_start|>system\n' + (reasoning_instructions + '\n\n' if reasoning_instructions else '')  + merged_system + '<|im_end|>\n' }}
+        {{- '<|im_start|>system\n' + ('' if strata_effort_at_end else (reasoning_instructions + '\n\n' if reasoning_instructions else ''))  + merged_system + ('\n\n' + reasoning_instructions if strata_effort_at_end and reasoning_instructions else '') + '<|im_end|>\n' }}
     {%- elif reasoning_instructions %}
         {{- '<|im_start|>system\n' + reasoning_instructions + '<|im_end|>\n' }}
     {%- endif %}

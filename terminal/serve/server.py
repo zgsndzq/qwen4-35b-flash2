@@ -107,6 +107,7 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     PP_CHUNK_MAX,
     PP_FLOOR_TOK_S,
     PP_SLACK,
+    QWEN_BUDGET_BY_EFFORT,
     RATE_MIN_SPAN_S,
     RATE_WINDOW_S,
     REASONING_CLOSE,
@@ -4511,6 +4512,15 @@ class Service:
         self.fit_max_tokens = fit_max_tokens          # default: clamp the output cap to the room left; False (--no-fit-max-tokens) = 400
         self.aliases: list[str] = []                  # #297: other names of the model (the config's `aliases`)
         self.strict_model: bool = os.environ.get("STRATA_STRICT_MODEL", "").strip().lower() in ("1", "true", "yes", "on")
+        self.effort_tiers: bool = os.environ.get("STRATA_EFFORT_TIERS", "").strip().lower() in ("1", "true", "yes", "on")
+        # P1 (opt-in): STRATA_CONTEXT_COMPACT cuts old assistant reasoning_content when the rendered prompt passes a
+        # watermark (STRATA_CONTEXT_COMPACT_TOKEN_LIMIT, default 200000), so an over-long conversation still gets an
+        # answer instead of the 400 prepare() raises.  Off = messages untouched, byte-identical to before.
+        self.context_compact: bool = os.environ.get("STRATA_CONTEXT_COMPACT", "").strip().lower() in ("1", "true", "yes", "on")
+        try:                                          # the watermark; an unset or nonsense value is the default
+            self.compact_token_limit = max(0, int(os.environ.get("STRATA_CONTEXT_COMPACT_TOKEN_LIMIT", "").strip() or 200000))
+        except ValueError:
+            self.compact_token_limit = 200000
         self.answer_room = True                       # 0.1.45: see ANSWER_ROOM_MIN_CAP (the config's "answer_room": false turns it off)
         try:                                          # Inkling: one default thinking budget for every level (STRATA_INKLING_THINKING_BUDGET, tokens, 0 = none); None: by level
             env_budget = os.environ.get("STRATA_INKLING_THINKING_BUDGET", "").strip()
@@ -5004,7 +5014,13 @@ class Service:
                 value = req.get(alias)
         from_client = value is not None
         if value is None:
-            value = self.reasoning_budget_tokens
+            tier = 0
+            if getattr(self, "effort_tiers", False) and not getattr(self, "inkling", False):
+                # Qwen (STRATA_EFFORT_TIERS=1): the per-level default is the finer-grained config, so it wins over
+                # the config's single global reasoning_budget_tokens - otherwise a global 4096 masks every level and
+                # the switch does nothing. The request's own budget still won above; an unknown level gets no default.
+                tier = QWEN_BUDGET_BY_EFFORT.get(req.get("strata_effort"), 0)
+            value = tier or self.reasoning_budget_tokens
             if not value and not self.reasoning_budget_configured and getattr(self, "inkling", False):
                 value = self.inkling_default_budget(req.get("strata_effort"))   # Inkling: a default by level when neither the request nor the config says (0 = none)
         if isinstance(value, float) and value.is_integer():
@@ -5950,6 +5966,76 @@ class Service:
             self.prompts.forget(ids)
 
 
+    @staticmethod
+    def compress_old_reasoning(messages, count, limit, keep=3, head=400, tail=150):
+        """P1 (STRATA_CONTEXT_COMPACT): cut the *old* assistant `reasoning_content` down until `count()` is under
+        `limit`.  Conservative on purpose - a cut changes the prompt from that turn on, so a resident slot's state no
+        longer matches and the suffix is re-prefilled: msgs[0], the first user message and the first assistant after
+        them are never touched (the prompt's start stays put), the newest `keep` reasoning blocks stay whole
+        (cross-turn references), and each block is cut at most once, oldest first, and only while the prompt is still
+        over `limit`.  A cut keeps `head` and `tail` characters around a marker naming what was left out.
+        Returns the indices cut ([] = nothing cut)."""
+        marker = "\n\n[... {n} characters of earlier reasoning omitted ...]\n\n"
+
+        def is_assistant(i):
+            return isinstance(messages[i], dict) and messages[i].get("role") == "assistant"
+
+        protect = {0}                                       # msgs[0]: the system prompt, when there is one
+        seen_user = False
+        for i, m in enumerate(messages):
+            if not isinstance(m, dict):
+                continue
+            if m.get("role") == "user" and not seen_user:
+                seen_user = True
+                protect.add(i)                              # the first user message
+            elif seen_user and is_assistant(i) and len(protect) < 3:
+                protect.add(i)                              # ... and the first assistant after them
+        candidates = [i for i in range(len(messages))
+                      if i not in protect and is_assistant(i)
+                      and isinstance(messages[i].get("reasoning_content"), str) and messages[i]["reasoning_content"]]
+        cut = []
+        for i in candidates[:max(0, len(candidates) - keep)]:    # the newest `keep` stay whole
+            if count() <= limit:
+                break
+            text = messages[i]["reasoning_content"]
+            if "characters of earlier reasoning omitted" in text or len(text) <= head + tail + 80:
+                continue                                  # already cut, or too short for a marker to pay for itself
+            messages[i]["reasoning_content"] = text[:head] + marker.format(n=len(text) - head - tail) + text[-tail:]
+            cut.append(i)
+        return cut
+
+    def compact_limit(self) -> int:
+        """The watermark for STRATA_CONTEXT_COMPACT: STRATA_CONTEXT_COMPACT_TOKEN_LIMIT (default 200000), never
+        above the line prepare() rejects a request at (the context less CTX_SLACK) - cutting above it would still
+        end in the 400.  Before the engine's context is known (0), the configured number stands."""
+        limit = self.compact_token_limit
+        ctx = self.reported_ctx()
+        if ctx > 0:
+            limit = min(limit, max(0, ctx - CTX_SLACK))
+        return limit
+
+    def compress_watermark(self, messages, tools, kwargs):
+        """P1 (STRATA_CONTEXT_COMPACT, off by default): when the rendered prompt passes the watermark
+        (compact_limit), cut the old assistant reasoning_content (compress_old_reasoning) until it is back under
+        it.  Off, or already under: the messages come back untouched - byte-identical to before.  The counting
+        trials render and encode with store=False, so no kept slots are polluted.  A cut is announced on the log,
+        as the fit_max_tokens line is: the same request never silently gets a different answer."""
+        if not self.context_compact or not messages:
+            return messages
+        limit = self.compact_limit()
+        if limit <= 0:
+            return messages
+        count = lambda: len(self.encode_prompt(messages, tools, kwargs, store=False))
+        before = count()
+        if before <= limit:
+            return messages
+        cut = self.compress_old_reasoning(messages, count, limit)
+        if cut:
+            print(f"[strata] context compact: {len(cut)} old assistant reasoning block(s) cut (messages {cut}); "
+                  f"prompt {before} -> {count()} tokens, watermark {limit}; the prompt now diverges from a resident "
+                  f"slot's prefix at the first cut turn and is re-prefilled from there", flush=True)
+        return messages
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None):
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
@@ -6173,6 +6259,8 @@ class Service:
             if isinstance(req, dict):
                 req["strata_effort"] = word      # (the default budget of this level: reasoning_budget)
             return ids, level > 0.0 and not force, max_new
+        if isinstance(req, dict) and getattr(self, "effort_tiers", False):
+            req["strata_effort"] = kwargs.get("reasoning_effort")   # (the default budget of this level: reasoning_budget)
         return ids, thinking_enabled(kwargs), max_new
 
     PREFIX_END = "\u0001strata-prefix-end\u0001"          # marks where a message's shared part ends in the rendered prompt
@@ -8752,6 +8840,7 @@ def make_handler(svc: Service):
             self._no_local_images(messages)
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
                 tools = None
+            messages = svc.compress_watermark(messages, tools, kw)   # STRATA_CONTEXT_COMPACT (P1): an over-long prompt is cut back under the watermark; off: untouched
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))      # a bad value is a 400 before anything is sent
             messages, validator = prepare_format(req.get("response_format"), messages, with_tools=bool(tools))
             if validator is not None and req.get("strata_mcp"):
@@ -9016,6 +9105,7 @@ def make_handler(svc: Service):
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
             except ValueError as e:
                 raise ResponsesError(str(e), "input") from None
+            messages = svc.compress_watermark(messages, tools, kw)   # STRATA_CONTEXT_COMPACT (P1): same cutback as the chat/messages routes
             try:
                 messages, validator = prepare_format(responses_api.text_format(req), messages, with_tools=bool(tools))
             except ValueError as e:
@@ -9080,6 +9170,7 @@ def make_handler(svc: Service):
             read for the same request, rendered and tokenized - the model does not run."""
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            messages = svc.compress_watermark(messages, tools, kw)   # STRATA_CONTEXT_COMPACT (P1): count the prompt the server would read; off: untouched
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
             self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
@@ -9088,6 +9179,7 @@ def make_handler(svc: Service):
             svc.load()
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            messages = svc.compress_watermark(messages, tools, kw)   # STRATA_CONTEXT_COMPACT (P1): an over-long prompt is cut back under the watermark; off: untouched
             self._no_local_images(messages)
             callable_tools, deferred = anthropic_tools(req)     # #4663: the deferred tools are callable, unlisted
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # Anthropic's {"type": "none"}: no tools offered

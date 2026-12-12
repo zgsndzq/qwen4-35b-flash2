@@ -9,7 +9,7 @@ silently ship a fork that no longer has its feature.
 Control points:
   QWEN4_BUILD_*   tools/build_qwen4.py (CMake flag mapping)
   QWEN4_PATCH_*   patches/ (file inventory) or the build script
-  UPPER_CASE      getenv("KEY") in the engine source
+  UPPER_CASE      getenv("KEY") in the engine source or os.environ.get("KEY") in the Python server
   other-key       "--key" in <engine>/src/program/generate.cpp
 
 The overlay lives in E:/qwen4/src/qwen4, the engine it reads is the fork in
@@ -57,15 +57,19 @@ def read_ini(path: Path):
 
 
 def _sources():
-    return {
+    out = {
         p: p.read_text(encoding="utf-8", errors="replace")
         for p in ENGINE.rglob("*")
         if p.suffix in EXTS and p.is_file()
     }
+    for p in (FORK / "terminal").rglob("*.py"):          # server-side switches (STRATA_*): readers live in terminal/serve/*.py
+        if ".venv" not in p.parts:
+            out[p] = p.read_text(encoding="utf-8", errors="replace")
+    return out
 
 
 def _find_env(key: str, sources) -> str | None:
-    pat = re.compile(r'getenv\s*\(\s*"%s"\s*\)' % re.escape(key))
+    pat = re.compile(r'(?:getenv|environ\.get)\s*\(\s*"%s"' % re.escape(key))
     for path, text in sources.items():
         for n, line in enumerate(text.splitlines(), 1):
             if pat.search(line):
