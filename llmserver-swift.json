@@ -1,0 +1,93 @@
+{
+  "exe": "bin/strata.exe",
+  "cwd": "E:/qwen4/src",
+  "port": 18081,
+  "model_name": "swift-qwen4-35b-iq3xxs",
+  "display_name": "Swift Qwen4 IQ3_XXS (smoke): 300K / fp16 KV / WIN16 / copy-drafter",
+  "drafting": "dflash2",
+  "vram_elastic": false,
+  "tokenizer": "E:/qwen4/models/swift-iq3xxs/pack/tokenizer",
+  "log": "E:/qwen4/src/logs/strata-swift-smoke.log",
+  "reasoning_effort": "high",
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.01,
+    "presence_penalty": 0.0
+  },
+  "lib_dirs": [
+    "E:/qwen4/src/bin",
+    "F:/super/tools/cuda/bin"
+  ],
+  "env": {
+    "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+    "CUDA_VISIBLE_DEVICES": "0",
+    "STRATA_RESIDENT_HEADROOM_GIB": "1",
+    "QWEN4_SUFFIX_WAYS": "16",
+    "QWEN4_SUFFIX_MIN_MATCH": "24",
+    "QWEN4_SUFFIX_MAX_MATCH": "24",
+    "QWEN4_DRAFT_BUCKETS": "0"
+  },
+  "user_args": [
+    "--draft-conf",
+    "0.7"
+  ],
+  "args": [
+    "--pack",
+    "E:/qwen4/models/swift-iq3xxs/pack",
+    "--native",
+    "E:/qwen4/models/swift-iq3xxs/Swift-IQ3_XXS-trunk40.gguf",
+    "--ple-gguf",
+    "E:/qwen4/models/swift-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+    "--ple-io",
+    "direct",
+    "--kv",
+    "fp16",
+    "--kv-resident",
+    "4096",
+    "--max-context",
+    "262144",
+    "--vram-reserve-mib",
+    "900",
+    "--expert-profile",
+    "E:/qwen4/models/dflash2/expert-profile-40x256.bin",
+    "--expert-cache",
+    "6000",
+    "--expert-cache-per-layer",
+    "--mmap-experts",
+    "--ram-experts-gb",
+    "12",
+    "--prefill",
+    "auto:2048",
+    "--conversation-cache-mib",
+    "0",
+    "--conversation-cache-min-free-mib",
+    "0",
+    "--suffix-draft",
+    "4",
+    "--lookup-chain",
+    "4",
+    "--lookup-max-t",
+    "16",
+    "--lookup-sizes",
+    "4,8,12,16",
+    "--spec",
+    "6",
+    "--vision"
+  ],
+  "slot_save_path": "E:/qwen4/models/sessions-swift",
+  "vision": {
+    "exe": "bin/strata-vision.exe",
+    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/swift-iq3xxs/Swift-IQ3_XXS-trunk40.gguf",
+    "gpu": false,
+    "max_tokens": 300,
+    "threads": 6
+  },
+  "dflash2": {
+    "pack": "E:/qwen4/models/dflash2/dflash2-q4_0-sel4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
+  }
+}
