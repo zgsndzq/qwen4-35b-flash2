@@ -12,6 +12,31 @@ edits code it already saw, the suffix drafter takes over and the same GPU runs
 
 ![247,855 of 307,200 tokens at 111.5 tok/s](docs/copydrafter/300k-ctx-247k-decode-111.png)
 
+## Three model cards, three configs
+
+The engine ships three ready-made configs and launchers. They cover two weight
+sets (Qwen4-35B-A3B and an engine-ready build of UkisAI's Swift) and two drafters
+(DFlash2 and the model's own MTP head):
+
+| Bat | Config | Weights | Drafter | HF model card |
+| --- | --- | --- | --- | --- |
+| `llmserver.bat` | `llmserver.json` | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) |
+| `llmserver-mtp.bat` | `llmserver-mtp.json` | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **MTP** (built into shard 1) | [SuperLogic/Qwen4-35B-A3B-GGUF-Flash2](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) |
+| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF) |
+
+All three listen on `http://127.0.0.1:18080/v1` — run one at a time, or change
+`port` in the config to run them side by side.
+
+`llmserver.bat` and `llmserver-mtp.bat` load the same Qwen4 weights and differ
+only in the drafter: DFlash2 is a separate small model, MTP is the draft head
+already inside shard 1. `llmserver-swift.bat` swaps the base weights for Swift
+(a reasoning-efficient finetune of Qwen4-35B-A3B: 54.2% fewer thinking tokens,
+higher benchmark scores) and reuses the same DFlash2 drafter and PLE table.
+
+**Speed is identical across the two Qwen4 configs** (same weights, same tuning;
+the drafter choice moves code-edit throughput, not the chat envelope). **Swift
+keeps the same engine tuning**; its own thinking-token savings stack on top.
+
 ## The numbers
 
 | What | Speed | Where |
@@ -168,6 +193,22 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 实测过的死路：**int8 KV** decode 慢一倍（每步反量化，37.5 vs 91.8 tok/s）；
 **`--kv-grow`** 在 Windows 上不生效（无 VMM）；128K 配置配 `--prefill auto` 会挑 8192
 chunk，启动死在 `prefill: host buffers or events`。
+
+### 三个模型卡 · 三套配置
+
+引擎自带三套配置和启动器，覆盖两份权重（Qwen4-35B-A3B，以及 UkisAI **Swift** 的引擎适配版）和两种草稿器（DFlash2 与模型自带的 MTP 头）：
+
+| 启动器 | 配置 | 权重 | 草稿器 | HF 模型卡 |
+| --- | --- | --- | --- | --- |
+| `llmserver.bat` | `llmserver.json` | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) |
+| `llmserver-mtp.bat` | `llmserver-mtp.json` | 同上 | **MTP**（内置于 shard 1） | [SuperLogic/Qwen4-35B-A3B-GGUF-Flash2](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) |
+| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B，GSQ-RCO IQ3_XXS | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF) |
+
+三个都监听 `http://127.0.0.1:18080/v1`——一次跑一个，或改配置里的 `port` 同时开。
+
+前两个用同一份 Qwen4 权重，只差草稿器：DFlash2 是独立小模型，MTP 是 shard 1 里自带的草稿头。第三个把底座换成 Swift（Qwen4-35B-A3B 的省思考微调版：思考 token 少 54.2%，各项基准更高），复用同一个 DFlash2 草稿器和 PLE 表。
+
+**两个 Qwen4 配置速度一致**（同权重、同调优，草稿器只影响代码编辑吞吐，不影响对话包络）。**Swift 沿用同一套引擎调优**，它自己的省思考收益是额外叠加的。
 
 ### 怎么用
 
