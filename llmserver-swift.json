@@ -1,14 +1,14 @@
 {
   "exe": "bin/strata.exe",
   "cwd": "E:/qwen4/src",
-  "port": 18082,
+  "port": 18080,
   "model_name": "swift-qwen4-35b-iq3xxs",
   "display_name": "Swift Qwen4 IQ3_XXS (smoke): 300K / fp16 KV / WIN16 / copy-drafter",
   "drafting": "dflash2",
   "vram_elastic": false,
   "tokenizer": "E:/qwen4/models/swift-iq3xxs/pack/tokenizer",
   "log": "E:/qwen4/src/logs/strata-swift-smoke.log",
-  "reasoning_effort": "high",
+  "reasoning_effort": "low",
   "sampling": {
     "temperature": 1.0,
     "top_p": 0.95,

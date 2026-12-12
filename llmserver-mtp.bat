@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 set "CONFIG=llmserver-mtp.json"
-set "PORT=18081"
+set "PORT=18080"
 rem PY: the project venv if terminal/setup.py made one, else python from PATH
 set "PY=%~dp0terminal\.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"

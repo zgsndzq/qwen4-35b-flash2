@@ -1,7 +1,7 @@
 {
   "exe": "bin/strata.exe",
   "cwd": "E:/qwen4/src",
-  "port": 18081,
+  "port": 18080,
   "model_name": "qwen4-35b-a3b-gsq-iq3xxs-mtp",
   "display_name": "Qwen4 IQ3_XXS Alesha MTP: 300K / fp16 KV 4096 / WIN16 / MTP.strata drafter",
   "drafting": "mtp",
