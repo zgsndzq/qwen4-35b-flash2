@@ -12,30 +12,47 @@ edits code it already saw, the suffix drafter takes over and the same GPU runs
 
 ![247,855 of 307,200 tokens at 111.5 tok/s](docs/copydrafter/300k-ctx-247k-decode-111.png)
 
-## Three model cards, three configs
+## Four model cards, four configs
 
-The engine ships three ready-made configs and launchers. They cover two weight
-sets (Qwen4-35B-A3B and an engine-ready build of UkisAI's Swift) and two drafters
-(DFlash2 and the model's own MTP head):
+The engine ships ready-made configs and launchers. They cover three weight sets
+(Qwen4-35B-A3B, an engine-ready build of UkisAI's Swift, and an engine-ready
+build of an abliterated Qwen4) and two drafters (DFlash2 and the model's own MTP
+head):
 
 | Bat | Config | Weights | Drafter | HF model card |
 | --- | --- | --- | --- | --- |
 | `llmserver.bat` | `llmserver.json` | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) |
 | `llmserver-mtp.bat` | `llmserver-mtp.json` | Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **MTP** (built into shard 1) | [SuperLogic/Qwen4-35B-A3B-GGUF-Flash2](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) |
-| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF) |
+| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B, GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF) |
+| `llmserver-abliterated.bat` | `llmserver-abliterated.json` | **abliterated** Qwen4-35B-A3B (SC117), GSQ-RCO IQ3_XXS, trunk-40 | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF) |
 
-All three listen on `http://127.0.0.1:18080/v1` — run one at a time, or change
-`port` in the config to run them side by side.
+All listen on `http://127.0.0.1:18080/v1` — run one at a time, or change `port`
+in the config to run them side by side.
 
 `llmserver.bat` and `llmserver-mtp.bat` load the same Qwen4 weights and differ
 only in the drafter: DFlash2 is a separate small model, MTP is the draft head
 already inside shard 1. `llmserver-swift.bat` swaps the base weights for Swift
 (a reasoning-efficient finetune of Qwen4-35B-A3B: 54.2% fewer thinking tokens,
 higher benchmark scores) and reuses the same DFlash2 drafter and PLE table.
+`llmserver-abliterated.bat` swaps in SC117's abliterated Qwen4 weights and
+reuses the same drafter and PLE table too.
 
 **Speed is identical across the two Qwen4 configs** (same weights, same tuning;
 the drafter choice moves code-edit throughput, not the chat envelope). **Swift
-keeps the same engine tuning**; its own thinking-token savings stack on top.
+keeps the same engine tuning**; its own thinking-token savings stack on top. The
+**abliterated build** is the same engine tuning on different weights — it runs
+at the same envelope, and its existence is the point: **the acceleration
+integration is model-agnostic**, the same pipeline carries Qwen4, Swift and an
+abliterated build without touching the engine.
+
+### ⚠️ About the abliterated build
+
+The abliterated weights are **SC117's** ([SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF), Apache-2.0). **We only added acceleration integration** — we did not abliterate, fine-tune or otherwise alter them; every weight is theirs. That model is **abliterated**: its safety alignment is substantially reduced and it will comply with requests the original Qwen4-35B-A3B would refuse.
+
+- Released **strictly for legitimate research**: interpretability, AI-safety and refusal-mechanism study, red teaming, and robustness evaluation.
+- **You assume full responsibility** for use and for everything it generates. Add your own safety, moderation and abuse-prevention layers before any deployment.
+- Use must comply with the Apache License 2.0 inherited from the base model, and with all applicable law.
+- The uploaders accept **no liability** for misuse. Its outputs do **not** reflect the views of the uploaders, SC117, or the Qwen team.
 
 ## The numbers
 
@@ -194,21 +211,31 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 **`--kv-grow`** 在 Windows 上不生效（无 VMM）；128K 配置配 `--prefill auto` 会挑 8192
 chunk，启动死在 `prefill: host buffers or events`。
 
-### 三个模型卡 · 三套配置
+### 四个模型卡 · 四套配置
 
-引擎自带三套配置和启动器，覆盖两份权重（Qwen4-35B-A3B，以及 UkisAI **Swift** 的引擎适配版）和两种草稿器（DFlash2 与模型自带的 MTP 头）：
+引擎自带配置和启动器，覆盖三份权重（Qwen4-35B-A3B、UkisAI **Swift** 的引擎适配版、SC117 **abliterated** Qwen4 的引擎适配版）和两种草稿器（DFlash2 与模型自带的 MTP 头）：
 
 | 启动器 | 配置 | 权重 | 草稿器 | HF 模型卡 |
 | --- | --- | --- | --- | --- |
 | `llmserver.bat` | `llmserver.json` | Qwen4-35B-A3B，GSQ-RCO IQ3_XXS，trunk-40 | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) |
 | `llmserver-mtp.bat` | `llmserver-mtp.json` | 同上 | **MTP**（内置于 shard 1） | [SuperLogic/Qwen4-35B-A3B-GGUF-Flash2](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) |
-| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B，GSQ-RCO IQ3_XXS | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-GSQ-RCO-Dflash2-GGUF) |
+| `llmserver-swift.bat` | `llmserver-swift.json` | UkisAI **Swift**-Qwen4-35B-A3B，GSQ-RCO IQ3_XXS | **DFlash2** | [SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF) |
+| `llmserver-abliterated.bat` | `llmserver-abliterated.json` | **abliterated** Qwen4-35B-A3B（SC117），GSQ-RCO IQ3_XXS | **DFlash2** | [SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF) |
 
-三个都监听 `http://127.0.0.1:18080/v1`——一次跑一个，或改配置里的 `port` 同时开。
+四个都监听 `http://127.0.0.1:18080/v1`——一次跑一个，或改配置里的 `port` 同时开。
 
-前两个用同一份 Qwen4 权重，只差草稿器：DFlash2 是独立小模型，MTP 是 shard 1 里自带的草稿头。第三个把底座换成 Swift（Qwen4-35B-A3B 的省思考微调版：思考 token 少 54.2%，各项基准更高），复用同一个 DFlash2 草稿器和 PLE 表。
+前两个用同一份 Qwen4 权重，只差草稿器：DFlash2 是独立小模型，MTP 是 shard 1 里自带的草稿头。第三个把底座换成 Swift（Qwen4-35B-A3B 的省思考微调版：思考 token 少 54.2%，各项基准更高），复用同一个 DFlash2 草稿器和 PLE 表。第四个把底座换成 SC117 的 abliterated 权重，同样复用这个草稿器和 PLE 表。
 
-**两个 Qwen4 配置速度一致**（同权重、同调优，草稿器只影响代码编辑吞吐，不影响对话包络）。**Swift 沿用同一套引擎调优**，它自己的省思考收益是额外叠加的。
+**两个 Qwen4 配置速度一致**（同权重、同调优，草稿器只影响代码编辑吞吐，不影响对话包络）。**Swift 沿用同一套引擎调优**，它自己的省思考收益是额外叠加的。**abliterated 版**是同一套引擎调优跑不同权重，速度包络一样——它存在的意义正是证明**加速适配与模型无关**：同一条流水线能带 Qwen4、Swift 和 abliterated 三种权重，引擎一行不改。
+
+#### ⚠️ 关于 abliterated 版
+
+abliterated 权重是 **SC117 的**（[SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF)，Apache-2.0）。**我们只做了加速适配**，没有做 abliteration、微调或任何权重改动，每一个权重都是他们的。该模型已被 abliterated：安全对齐被大幅削弱，会对原版 Qwen4-35B-A3B 会拒绝的请求作出回应。
+
+- 仅限**合法研究用途**：可解释性、AI 安全与拒绝机制研究、红队测试、鲁棒性评估。
+- **使用者自负全责**，包括对输出的一切后果；任何部署前请自行加上安全、审核与防滥用层。
+- 使用须遵守基座模型继承的 Apache License 2.0，以及一切适用法律。
+- 上传者**不承担任何误用责任**；输出**不代表**上传者、SC117 或 Qwen 团队的立场。
 
 ### 怎么用
 
