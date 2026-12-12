@@ -1,7 +1,7 @@
 {
   "exe": "bin/strata.exe",
   "cwd": "E:/qwen4/src",
-  "port": 18081,
+  "port": 18082,
   "model_name": "swift-qwen4-35b-iq3xxs",
   "display_name": "Swift Qwen4 IQ3_XXS (smoke): 300K / fp16 KV / WIN16 / copy-drafter",
   "drafting": "dflash2",
