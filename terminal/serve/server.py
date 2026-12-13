@@ -3975,7 +3975,7 @@ def apply_model_root(cfg: dict) -> dict:
     if root is None:
         return cfg
     path_flags = {"--pack", "--native", "--ple-gguf", "--expert-profile", "--expert-profile-save",
-                  "--mmproj", "--tokenizer", "--draft-model", "--mtp-rt", "--mtp-draft-vocab"}
+                  "--mmproj", "--tokenizer", "--draft-model", "--mtp", "--mtp-rt", "--mtp-draft-vocab"}
     args = list(cfg.get("args") or [])
     out: list[str] = []
     i = 0

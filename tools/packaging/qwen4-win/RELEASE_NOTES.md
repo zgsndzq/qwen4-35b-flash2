@@ -6,11 +6,10 @@ environment matches the machine it was tuned on.
 
 ## Included
 
-- Flash2 engine **{{ENGINE_VERSION}}**, CUDA 12, built for **sm_89 (RTX 40 series)**
+- Flash2 engine **{{ENGINE_VERSION}}**, CUDA 12, built for **sm_89 (RTX 40 series)**, in `bin\`
 - CUDA runtime DLLs and the MSVC runtime, so no toolkit or Visual Studio is needed
-- self-contained Python 3.12 runtime, the Strata HTTP server and the `strata` CLI
-- the whole run tree: `serve\`, `strata_cli\`, `strata_control\`, `tools\`,
-  `llmchat\`, `engine-src\`
+- the program files in `terminal\` and `llmchat\`; the launchers and configs in one `runtime\` folder
+- the configs name the model folder **once** (`model_root`); every model path is a bare name under it
 - **four configs + four launchers on one engine**:
   - `llmserver.bat` / `llmserver.json` — Qwen4-35B-A3B + DFlash2 (the measured config)
   - `llmserver-mtp.bat` / `llmserver-mtp.json` — same weights, model's built-in MTP drafter
@@ -19,9 +18,9 @@ environment matches the machine it was tuned on.
 
 ## Three steps
 
-1. `hf download` the weights for the card you want (see `README.md`)
-2. Edit the model paths in that card's `llmserver*.json`
-3. Double-click its `llmserver*.bat`, then `llmchat\llmchat.bat`
+1. `pip install -r terminal\requirements.txt` (Python 3.12+, installed by you)
+2. `hf download` the weights for the card you want into `models\qwen4\` (see `README.md`)
+3. `runtime\llmserver.bat`, then `llmchat\llmchat.bat`
 
 ## Measured on the reference laptop
 
