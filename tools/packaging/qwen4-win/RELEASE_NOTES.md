@@ -1,7 +1,8 @@
-# Qwen4 Flash2 Windows x64 — portable build
+# Qwen4 Flash2 Windows x64 — portable build, four model cards
 
-The engine behind the Qwen4-35B-A3B 8 GB result, packaged with the whole run
-tree so the environment matches the machine it was tuned on.
+The engine behind the Qwen4-35B-A3B 8 GB result (**111 tok/s at 247K context**,
+**~200 tok/s on real code edits**), packaged with the whole run tree so the
+environment matches the machine it was tuned on.
 
 ## Included
 
@@ -9,39 +10,37 @@ tree so the environment matches the machine it was tuned on.
 - CUDA runtime DLLs and the MSVC runtime, so no toolkit or Visual Studio is needed
 - self-contained Python 3.12 runtime, the Strata HTTP server and the `strata` CLI
 - the whole run tree: `serve\`, `strata_cli\`, `strata_control\`, `tools\`,
-  `docs\`, `app\`, `bench\`, `smoke\`, `terminal\`, `engine-src\`
-- `llmchat\`, the terminal chat client
-- `llmserver-qwen4.json`: the engine config, model paths in one place
-- `llmserver.bat`: starts the server on port 18080
+  `llmchat\`, `engine-src\`
+- **four configs + four launchers on one engine**:
+  - `llmserver.bat` / `llmserver.json` — Qwen4-35B-A3B + DFlash2 (the measured config)
+  - `llmserver-mtp.bat` / `llmserver-mtp.json` — same weights, model's built-in MTP drafter
+  - `llmserver-swift.bat` / `llmserver-swift.json` — UkisAI Swift-Qwen4 finetune + DFlash2
+  - `llmserver-abliterated.bat` / `llmserver-abliterated.json` — SC117 abliterated Qwen4 + DFlash2
 
 ## Three steps
 
-1. `hf download SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF --local-dir E:\models\qwen4 ...`
-2. Edit the six paths in `llmserver-qwen4.json`
-3. `llmserver.bat`, then `llmchat\llmchat.bat`
-
-`README.md` has the exact download line and the six lines to edit.
+1. `hf download` the weights for the card you want (see `README.md`)
+2. Edit the model paths in that card's `llmserver*.json`
+3. Double-click its `llmserver*.bat`, then `llmchat\llmchat.bat`
 
 ## Measured on the reference laptop
 
-RTX 4060 Laptop 8,188 MiB, Ryzen 7 8845H, 32 GB DDR5, Windows 11:
+RTX 4060 Laptop 8,188 MiB, Ryzen 7 8845H, 32 GB DDR5, Windows 11, 300K config:
 
-- 10,974 tokens in 121 s: **91.5 tok/s**
+- 247K context: **111.5 tok/s** decode, 71.6% GPU expert hit
+- real code edits (chess.html): **~200 tok/s**, 2.2× vs fresh generation
 - prefill about **1,300 tok/s**
-- GPU expert cache hit **88.2%**
-- context **131,072** tokens, fp16 K/V, 2.5 GiB in pinned RAM
 
-These are the reference numbers for this configuration. Speed on another
-machine depends on the card, RAM and SSD.
+These are the reference numbers. Speed on another machine depends on the
+card, RAM and SSD.
 
 ## Not included
 
-Model weights. About 28.7 GB of engine-specific files from
-`SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF`; see `README.md`.
+Model weights. About 28.7 GB per set, from the model's own Hugging Face repo;
+see `README.md`.
 
 ## Limits
 
 - sm_89 binary only: RTX 40 series. Other architectures need another build.
-- 8 GB VRAM minimum; 32 GB RAM for the 128K configuration.
-- Windows only in this release. Linux and other CUDA architectures are not
-  part of this asset.
+- 8 GB VRAM minimum; 32 GB RAM for the 300K configuration.
+- Windows only in this release. One card at a time on port 18080.

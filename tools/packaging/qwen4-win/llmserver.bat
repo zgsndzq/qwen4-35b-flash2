@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 rem Config with the model paths. Edit the six paths in it, nothing else.
-set "CONFIG=llmserver-qwen4.json"
+set "CONFIG=llmserver.json"
 set "PORT=18080"
 set "PY=%~dp0python\python.exe"
 

@@ -84,7 +84,34 @@ CONFIG_REPLACEMENTS = {
         f"{MODEL_ROOT}/dflash2/dflash2-q4_0-sel4.pack",
     "E:/qwen4/models/alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer":
         f"{MODEL_ROOT}/packs/qwen4-gsq-iq3xxs/tokenizer",
+    # MTP drafter: the draft head is inside shard 1; rt + draft vocab are small files next to the weights.
+    "E:/qwen4/models/mtp/rt": f"{MODEL_ROOT}/mtp/rt",
+    "E:/qwen4/src/terminal/data/draft_vocab.bin": f"{MODEL_ROOT}/mtp/draft_vocab.bin",
+    # Swift (UkisAI) finetune, engine-adapted weights.
+    "E:/qwen4/models/swift-iq3xxs/pack/tokenizer": f"{MODEL_ROOT}/swift/pack/tokenizer",
+    "E:/qwen4/models/swift-iq3xxs/pack": f"{MODEL_ROOT}/swift/pack",
+    "E:/qwen4/models/swift-iq3xxs/Swift-IQ3_XXS-trunk40.gguf": f"{MODEL_ROOT}/swift/Swift-IQ3_XXS-trunk40.gguf",
+    "E:/qwen4/models/swift-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf":
+        f"{MODEL_ROOT}/swift/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+    # Abliterated (SC117) weights, engine-adapted.
+    "E:/qwen4/models/qwen4-abliterated-iq3xxs/pack/tokenizer": f"{MODEL_ROOT}/abliterated/pack/tokenizer",
+    "E:/qwen4/models/qwen4-abliterated-iq3xxs/pack": f"{MODEL_ROOT}/abliterated/pack",
+    "E:/qwen4/models/qwen4-abliterated-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf":
+        f"{MODEL_ROOT}/abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf",
+    "E:/qwen4/models/qwen4-abliterated-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00002-of-00002.gguf":
+        f"{MODEL_ROOT}/abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00002-of-00002.gguf",
 }
+
+#: one entry per model card shipped in the archive: (source config, packaged config name, launcher bat)
+MODEL_CARDS = (
+    # (source config in the repo, packaged name, launcher). The packaged names are the source names so the
+    # launchers copied from the repo (CONFIG=llmserver-mtp.json etc.) work unchanged; llmserver.bat comes from
+    # the template because the repo copy carries this machine's absolute paths and is in EXCLUDE_FILES.
+    ("llmserver.json", "llmserver.json", "llmserver.bat"),
+    ("llmserver-mtp.json", "llmserver-mtp.json", "llmserver-mtp.bat"),
+    ("llmserver-swift.json", "llmserver-swift.json", "llmserver-swift.bat"),
+    ("llmserver-abliterated.json", "llmserver-abliterated.json", "llmserver-abliterated.bat"),
+)
 
 
 def log(message: str) -> None:
@@ -158,14 +185,15 @@ def stage_terminal(out_dir: Path, keep: bool) -> Path:
     return root
 
 
-def write_config(dest: Path, source: Path) -> None:
+def write_config(dest: Path, source: Path, target_name: str = "llmserver-qwen4.json") -> None:
     cfg = json.loads(source.read_text(encoding="utf-8-sig"))
+    # Paths are relative to the package root: the launcher does `cd /d <runtime>/..` before starting the server.
     cfg["exe"] = "engine/strata.exe"
     cfg["cwd"] = "."
     cfg["port"] = 18080
-    cfg["log"] = "logs/strata-qwen4.log"
+    cfg["log"] = "runtime/logs/" + target_name.replace(".json", ".log")
     cfg["lib_dirs"] = ["engine"]
-    cfg["display_name"] = "Qwen4-35B-A3B Flash2: 128K, fp16 KV, per-layer expert cache, DFlash2"
+    # Keep each card's own display_name so the four configs are distinguishable in the UI.
     cfg.pop("slot_save_path", None)
     cfg.pop("vision", None)
 
@@ -183,15 +211,54 @@ def write_config(dest: Path, source: Path) -> None:
         if value.startswith("E:/qwen4/"):
             log("  warning: config still points at a local path: %s" % value)
 
-    target = dest / "llmserver-qwen4.json"
+    target = dest / target_name
     target.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n",
                       encoding="utf-8", newline="\n")
+
+
+def write_launcher(runtime: Path, config_name: str, bat_name: str) -> None:
+    """Write one launcher into runtime/. It cd's to the package root, uses the user's Python 3.12+, and starts
+    the server from runtime/terminal/serve with runtime/configs/<config_name>."""
+    text = f"""@echo off
+cd /d "%~dp0.."
+
+rem Edit the model paths in runtime\\configs\\{config_name} if you did not use the default layout.
+set "CONFIG=%~dp0configs\\{config_name}"
+set "PORT=18080"
+set "PY=python"
+
+where %PY% >nul 2>&1
+if errorlevel 1 (
+  echo Python 3.12+ is required on PATH. Install it, then run this again.
+  pause
+  exit /b 1
+)
+if not exist "%CONFIG%" (
+  echo Missing %CONFIG%.
+  pause
+  exit /b 1
+)
+
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING"') do (
+  echo port %PORT% is held by pid %%P, stopping it
+  taskkill /F /T /PID %%P >nul 2>&1
+)
+taskkill /F /IM strata.exe >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+
+title strata-server {config_name} :%PORT%
+"%PY%" "%~dp0terminal\\serve\\server.py" --engine strata --config "%CONFIG%" --port %PORT%
+if not defined STRATA_NO_PAUSE pause
+"""
+    (runtime / bat_name).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
 
 
 def copy_templates(dest: Path, version: str, engine_version: str) -> None:
     for source in sorted(TEMPLATES.rglob("*")):
         if not source.is_file():
             continue
+        if source.suffix in (".bat", ".cmd"):
+            continue  # launchers are generated into runtime/ by write_launcher()
         rel = source.relative_to(TEMPLATES)
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -240,12 +307,13 @@ def copy_licenses(dest: Path) -> None:
 
 def write_checksums(dest: Path) -> None:
     lines = []
+    config_files = ["runtime/configs/" + target for _src, target, _bat in MODEL_CARDS]
+    launchers = ["runtime/" + bat for _src, _target, bat in MODEL_CARDS]
     for rel in ("engine/strata.exe",
                 "engine/cublas64_12.dll", "engine/cublasLt64_12.dll", "engine/cudart64_12.dll",
                 "engine/msvcp140.dll", "engine/msvcp140_atomic_wait.dll",
-                "engine/vcruntime140.dll", "engine/vcruntime140_1.dll",
-                "llmserver-qwen4.json", "llmserver.bat",
-                "llmchat/llmchat.bat", "llmchat/config.json"):
+                "engine/vcruntime140.dll", "engine/vcruntime140_1.dll") + tuple(config_files) + tuple(launchers) + (
+                "runtime/llmchat/llmchat.bat", "runtime/llmchat/config.json"):
         path = dest / rel
         if path.exists():
             lines.append("%s  %s" % (sha256(path), rel))
@@ -318,19 +386,27 @@ def main() -> int:
         dest.rename(spare)
         log("previous staging moved to %s" % spare)
 
-    staged = stage_terminal(out_dir, args.keep_staging)
-    log("copying the staged runtime and the whole run tree")
-    shutil.copytree(staged, dest)
-    copy_run_tree(dest)
-    if not args.keep_staging:
-        shutil.rmtree(staged.parent, ignore_errors=True)
-        shutil.rmtree(out_dir / "_terminal", ignore_errors=True)
+    # No bundled Python: the user installs Python 3.12+ themselves. Stage the program files straight from the
+    # repo into runtime/, so everything a user needs to launch sits under one folder.
+    runtime = dest / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    log("copying program files into runtime/ (no bundled Python — user installs 3.12+)")
+    copied = copy_run_tree(runtime)
+    log("  %d files" % len(copied))
 
     log("engine")
     copy_engine(dest, Path(args.engine_dir), Path(args.cuda_bin), Path(args.msvc_bin))
 
-    log("config and launchers")
-    write_config(dest, REPO / "llmserver-qwen4-alesha.json")
+    log("config and launchers (four model cards) -> runtime/")
+    cfg_dir = runtime / "configs"
+    cfg_dir.mkdir(exist_ok=True)
+    for source_name, target_name, bat_name in MODEL_CARDS:
+        source = REPO / source_name
+        if not source.exists():
+            raise SystemExit("missing model config: %s" % source)
+        write_config(cfg_dir, source, target_name)
+        write_launcher(runtime, target_name, bat_name)
+        log("  %s -> runtime/configs/%s + runtime/%s" % (source_name, target_name, bat_name))
     copy_templates(dest, args.version, args.engine_version)
     copy_licenses(dest)
     (dest / "VERSION").write_text(args.version + "\n", encoding="utf-8")
@@ -338,11 +414,11 @@ def main() -> int:
                             capture_output=True, text=True).stdout.strip()
     if re.fullmatch(r"[0-9a-f]{40}", commit):
         (dest / "COMMIT").write_text(commit + "\n", encoding="utf-8")
-    (dest / "logs").mkdir(exist_ok=True)
+    (runtime / "logs").mkdir(exist_ok=True)
     (dest / "models").mkdir(exist_ok=True)
-    # zip has no empty folders: the server opens logs/strata-qwen4.log on the
-    # first start, and llmchat writes its sessions into llmchat/data
-    for keep in ("logs/.gitkeep", "llmchat/data/.gitkeep"):
+    # zip has no empty folders: the server opens runtime/logs/*.log on the
+    # first start, and llmchat writes its sessions into runtime/llmchat/data
+    for keep in ("runtime/logs/.gitkeep", "runtime/llmchat/data/.gitkeep"):
         path = dest / keep
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
