@@ -51,9 +51,6 @@ OPTIONS = (
      {"type": int, "default": None, "help": "per-turn answer limit (omit = run to EOS)"}),
     ("hide_thinking", ("--hide-thinking",),
      {"action": "store_true", "help": "do not print the thinking block"}),
-    ("keep_thinking", ("--no-keep-thinking",),
-     {"dest": "keep_thinking", "action": "store_false", "default": True,
-      "help": "drop thinking from history (saves context, breaks the slot cache)"}),
     ("tui", ("--tui",),
      {"action": "store_true", "default": False,
       "help": "multi-line prompt_toolkit input (config.json ships \"tui\": true; its mouse tracking is off, so the console still selects and copies)"}),
@@ -219,8 +216,17 @@ class Chat:
             out.append("effort")
         return out
 
+    @staticmethod
+    def _clean_history(messages):
+        """Drop thinking blocks left in archives written before reasoning was removed
+        from history.  Without this, a resumed session keeps re-sending the old
+        <think> text every turn and the prompt/cache problem survives the code fix.
+        """
+        return [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
+
     def with_system(self, messages):
         """Put this run's system message at the head, or drop a stale one."""
+        messages = self._clean_history(messages)
         if messages and messages[0]["role"] == "system":
             return seed_messages(self.sys_prompt) + messages[1:]
         if self.sys_prompt is None:
@@ -389,7 +395,7 @@ class Chat:
         if self.mem_pending:      # same rule for a picked picture
             self.mem_used.add(self.mem_pending[0])
             self.mem_pending = None
-        self.messages.append(self.assistant(content, reasoning))
+        self.messages.append(self.assistant(content))
         if self.a.save:
             self.save_answer(content)
         self.keep_context(timings)
@@ -397,11 +403,16 @@ class Chat:
         log()
         return True
 
-    def assistant(self, content, reasoning):
-        """History entry; the thinking block goes back as the server sent it."""
-        if not (reasoning and self.a.keep_thinking):
-            return {"role": "assistant", "content": content}
-        return {"role": "assistant", "content": content, "reasoning_content": reasoning}
+    def assistant(self, content):
+        """History entry: final answer only, never the thinking block.
+
+        Reasoning is a one-shot trace, not conversation content.  Feeding it back made
+        the rendered prompt grow by the whole <think> section each turn, broke the slot
+        cache and inflated prefill (the disk churn + post-clear quality drop).  Standard
+        chat usage keeps assistant history as content alone; hide_thinking controls only
+        what the console prints, not what goes back to the model.
+        """
+        return {"role": "assistant", "content": content}
 
     def report_hit(self, restored, timings):
         """prompt_n is the only proof that the restored slot was really reused."""

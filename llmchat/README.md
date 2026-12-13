@@ -32,8 +32,7 @@ llmchat.bat config.bonsai.json --temp 0.2
   "temp": 0.6,
   "max_tokens": null,
   "timeout": 600,
-  "sys_file": "",
-  "keep_thinking": true
+  "sys_file": ""
 }
 ```
 
