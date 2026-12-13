@@ -208,6 +208,18 @@ void resident_hits_plan(const int32_t* ids, int n_entries, int k, const int32_t*
 /// weights so their sum equals the row's original router weight sum.
 void route_tail_renorm(const int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, int k, int n_expert,
                        int tail_rank, void* stream);
+/// STRATA_MOE_CAL=token_alpha (src/1.md section 3.3) variant of the above, for call sites that also have the
+/// router's logits: the SAME tail-skip zeroing, but kept weights are scaled by the TRAINED quality ratio
+/// alpha_t = mass_S / max(mass_train, 1e-8) instead of back to the row's original sum - p = softmax(logits) over
+/// all n_expert experts, mass_S = sum of the kept (not skipped) served probabilities, mass_train = sum of the top
+/// k_train probabilities.  The launcher re-reads STRATA_MOE_CAL and does NOTHING when it is off; otherwise
+/// `weights` (n_tok x k, in place) is updated: skipped entries zeroed, kept entries scaled by alpha_t.  This is
+/// the device mirror of core/moe_cal.hpp's token_alpha_calibrate (bitwise-parity target).
+void route_tail_renorm_calibrated(const float* logits, const int32_t* ids, float* weights, const int32_t* res_layer,
+                                  int n_tok, int k, int n_expert, int tail_rank, int k_train, void* stream,
+                                  unsigned long long* stats = nullptr);
+/// `stats` (device, 4 u64, allocated outside graph capture; null disables counting): [0] windows calibrated,
+/// [1] expert entries actually skipped, [2] sum of alpha*1000 over calibrated rows, [3] calibrated row count.
 /// wait_flag_ge that also returns when *skip == value (device memory).
 void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream);
 /// copy_i32_from_mapped unless *skip == value.

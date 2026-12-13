@@ -428,7 +428,9 @@ else if (native_router_enabled() && strata::core::q4_router_fast(g.n_expert, k))
     catch (const std::exception& error) { err = v.name("router") + ": " + error.what(); return false; }
 }
 #endif
-else router_top10(b.logits, 1, (int) g.n_expert, (int) k, b.ids, b.weights, stream);
+// TODO(k_train, S2): the native paths above have no k_train parameter yet - when STRATA_MOE_CAL=1 they route
+//      uncalibrated; extend native_router_top10 / native_router_topk_logits the way S2 extended router_top10.
+else router_top10(b.logits, 1, (int) g.n_expert, (int) k, b.ids, b.weights, stream, (int) g.n_expert_used);
 // ---- THE DOORBELL, AND IT IS THE WHOLE POINT OF THE PROTOCOL.  The routed experts' INPUT (`x`) and the
 //      miss list (`ids`, `weights`) are published to the host HERE, before anything that depends on them,
 //      so a CPU pool can start on them while the GPU keeps working.  Both the copy and the ring are
@@ -473,7 +475,7 @@ bool moe_route_window(const WeightTable& tables, const ModelGeometry& g, int64_t
                                 g.n_expert, stream);
     else
         bf16_gemv_fp32_mmvf_cols(x, (const uint16_t*) w_router->data, logits, g.n_embd, g.n_expert, n, stream);
-    router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream);
+    router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream, (int) g.n_expert_used);
     return true;
 }
 bool moe_shared(const WeightTable& tables, const ModelGeometry& g, int64_t layer, const MoEBuffers& b,                const float* x, void* stream, std::string& err) {    using namespace strata::kernels;    const LayerView v(tables, layer);    const WeightRef* w_ginp = v.get("ffn_gate_inp_shexp.weight");    const WeightRef* w_sgate = v.get("ffn_gate_shexp.weight");    const WeightRef* w_sup = v.get("ffn_up_shexp.weight");    const WeightRef* w_sdown = v.get("ffn_down_shexp.weight");    const char* missing = !w_ginp ? "ffn_gate_inp_shexp.weight" : !w_sgate ? "ffn_gate_shexp.weight"                          : !w_sup ? "ffn_up_shexp.weight" : !w_sdown ? "ffn_down_shexp.weight" : nullptr;    if (missing) { err = v.name(missing) + " is missing"; return false; }

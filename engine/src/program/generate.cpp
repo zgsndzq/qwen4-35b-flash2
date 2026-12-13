@@ -26024,6 +26024,13 @@ int main(int argc, char** argv) {
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);
+            // STRATA_MOE_CAL: periodic, read-back-and-reset so a long-lived server shows the effect without exiting.
+            if (std::getenv("STRATA_MOE_CAL") != nullptr) {
+                int cal_dev = 0;
+                if (cudaGetDevice(&cal_dev) != cudaSuccess) cal_dev = 0;
+                const std::string cal = strata::core::moe_cal_report(cal_dev);
+                if (!cal.empty()) std::fprintf(stderr, "%s", cal.c_str());
+            }
             // the resident RAM mode, cumulative: experts read from experts.bin since the copy was made (what the plain
             // mmap mode reads through the OS file cache, from the SSD when the RAM could not keep it)
             if (src.complement_ready())

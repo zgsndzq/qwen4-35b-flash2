@@ -14,12 +14,17 @@ namespace strata::kernels {
 
 // `stream` may be null, in which case the call synchronises before returning.  `ids` is (n_tokens, k) int32 and
 // `weights` is (n_tokens, k) f32, both device pointers.  k must be <= 64.
+//
+// k_train (default 0) enables the optional STRATA_MOE_CAL=token_alpha quality-ratio scaling: after
+// renormalisation the row is multiplied by mass_S / max(mass_train, 1e-8), where mass_S is the softmax
+// mass of the selected top-k experts and mass_train the mass of the top-k_train experts (the caller's
+// original top-k, e.g. n_expert_used).  k_train <= 0 or k_train == k leaves the kernel bitwise unchanged.
 void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
-                  void* stream);
+                  void* stream, int k_train = 0);
 
 /// Tests: 0 is the portable kernel, 1 the fast kernel, and 2 the fast kernel
-/// forced onto its serial-sum path. Returns false outside 65..512 experts or k=1..32.
+/// forced onto its serial-sum path. Returns false outside 65..512 experts or k=1..32.  k_train as above.
 bool router_top10_variant(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
-                          void* stream, int variant);
+                          void* stream, int variant, int k_train = 0);
 
 }  // namespace strata::kernels
