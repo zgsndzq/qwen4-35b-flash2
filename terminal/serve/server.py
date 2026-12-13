@@ -3949,6 +3949,53 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
     return alt if alt != first + list(extra or []) else None
 
 
+def _model_root(cfg: dict) -> str | None:
+    """The model folder the config names once, resolved against cwd (so a config can stay relative and portable).
+    Unset/empty means the paths are already absolute or relative to cwd, and nothing is rewritten."""
+    root = cfg.get("model_root")
+    if not isinstance(root, str) or not root.strip():
+        return None
+    return root if os.path.isabs(root) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", root))
+
+
+def _join_model_root(root: str, value: str) -> str:
+    """A bare model name -> root/name when that exists; anything absolute, empty or nonexistent is left as written."""
+    if not isinstance(value, str) or not value or os.path.isabs(value) or value.startswith(("-", "http://", "https://")):
+        return value
+    joined = os.path.join(root, value)
+    return joined if os.path.exists(joined) else value
+
+
+def apply_model_root(cfg: dict) -> dict:
+    """Resolve cfg["model_root"] once: every model path the config names becomes root/<name>, so the config carries
+    bare names (packs/qwen4-gsq-iq3xxs, dflash2/expert-profile-40x256.bin) and only model_root changes per machine.
+    Rewrites the model path flags in "args", plus the "tokenizer" and "dflash2".pack fields. A config without
+    model_root, or with absolute paths, is returned unchanged. The caller's dict is not mutated (a shallow copy)."""
+    root = _model_root(cfg)
+    if root is None:
+        return cfg
+    path_flags = {"--pack", "--native", "--ple-gguf", "--expert-profile", "--expert-profile-save",
+                  "--mmproj", "--tokenizer", "--draft-model", "--mtp-rt", "--mtp-draft-vocab"}
+    args = list(cfg.get("args") or [])
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        out.append(a)
+        if a in path_flags and i + 1 < len(args):
+            out.append(_join_model_root(root, args[i + 1]))
+            i += 2
+            continue
+        i += 1
+    new_cfg = dict(cfg)
+    new_cfg["args"] = out
+    if isinstance(new_cfg.get("tokenizer"), str):
+        new_cfg["tokenizer"] = _join_model_root(root, new_cfg["tokenizer"])
+    if isinstance(new_cfg.get("dflash2"), dict) and isinstance(new_cfg["dflash2"].get("pack"), str):
+        new_cfg["dflash2"] = {**new_cfg["dflash2"], "pack": _join_model_root(root, new_cfg["dflash2"]["pack"])}
+    return new_cfg
+
+
 def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
@@ -3961,6 +4008,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         return inkling_kind.engine_args(cfg, exe, announce=announce)
     if ling32_kind.is_ling32(cfg):               # the Ling-3.2-Air engine takes its own flags (serve/ling32_kind.py)
         return ling32_kind.engine_args(cfg, exe, announce=announce)
+    cfg = apply_model_root(cfg)                  # model_root: bare model names -> absolute paths, once
     args = list(cfg["args"])
     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
@@ -10034,6 +10082,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     except OSError as e:
         ap.error(listen_problem(a.host, a.port, e))
     if cfg:
+        cfg = apply_model_root(cfg)              # model_root: bare model names -> absolute, once (no-op without it)
         _autocorrect_shape_config(cfg)
     if cfg.get("tokenizer"):
         a.tokenizer = cfg["tokenizer"]
