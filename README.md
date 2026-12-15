@@ -63,6 +63,19 @@ The abliterated weights are **SC117's** ([SC117/Qwen4-35B-A3B-abliterated-GSQ-RC
 | **Code edits (copy-paste)** | **200 tok/s** | real 259-line HTML edit, 2.18× over fresh |
 | **300K context** | **runs, 111.5 tok/s** | 247,855 tok live (80% of 307,200) |
 | **512K context** | available | `llmserver512k.json`, same tuning |
+| **Baseline ladder (decode)** | **13 → 65 → 110/200 tok/s** | same weights, see below |
+
+### Baseline ladder
+
+Two diagnostic profiles ship beside the tuned ones. Both use the same Qwen4 weights and neither loads DFlash2/MTP, so the gap is the acceleration stack, not a different model:
+
+| Profile | Config | What it adds | Decode |
+| --- | --- | --- | --- |
+| Upstream plain | `llmserver-base.json` / `llmserver-base.bat` (`:18090`) | minimal upstream-style args; native pack's `--spec 2 --prefill 2048`; `--mmap-experts`, no RAM copy | **13–15 tok/s** (830 VRAM expert slots, 0.67 GiB, 9.4% hit) |
+| 8 GB-adapted, no drafter | `llmserver-normal.json` / `llmserver-normal.bat` (`:18091`) | + `--kv-resident 4096`, `--expert-cache 6000 --expert-cache-per-layer`, `--ram-experts-gb 12`, `--vram-reserve-mib 900` | **65 tok/s** (64.6–66.2 measured, 2760 slots, 3.04 GiB, 85% hit) |
+| Full tuning | `llmserver.json` | + the copy-drafter stack listed below | **110 tok/s chat / 200 tok/s code edits** |
+
+The 13 → 65 jump is memory residency; the 65 → 110/200 jump is the draft/window tuning already documented below. No new mechanism is hiding in the tuned profile.
 
 ![2,529 tokens at 111.5 tok/s, expert cache 71.6% hit](docs/copydrafter/300k-decode-111-hit-71pct.png)
 
@@ -192,6 +205,19 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 | **代码编辑（copy-paste）** | **200 tok/s** | 真实 259 行 HTML 编辑，比全新生成快 2.18× |
 | **300K 上下文** | **稳跑，111.5 tok/s** | 247,855 token 在线（307200 的 80%） |
 | **512K 上下文** | 可选 | `llmserver512k.json`，同一套调优 |
+| **基准阶梯（decode）** | **13 → 65 → 110/200 tok/s** | 同一份权重，见下表 |
+
+### 基准阶梯
+
+另外两套诊断配置与调优档用同一份 Qwen4 权重，且都不加载 DFlash2/MTP，方便把加速来源拆开看：
+
+| 档位 | 配置 | 多加了什么 | Decode |
+| --- | --- | --- | --- |
+| 上游裸档 | `llmserver-base.json` / `llmserver-base.bat`（`:18090`） | 最小上游式参数；native pack 必需的 `--spec 2 --prefill 2048`；`--mmap-experts`，无 RAM 副本 | **13–15 tok/s**（830 个显存专家槽 / 0.67 GiB，命中 9.4%） |
+| 8G 适配、无草稿 | `llmserver-normal.json` / `llmserver-normal.bat`（`:18091`） | + `--kv-resident 4096`、`--expert-cache 6000 --expert-cache-per-layer`、`--ram-experts-gb 12`、`--vram-reserve-mib 900` | **65 tok/s**（实测 64.6–66.2，2760 槽 / 3.04 GiB，命中 85%） |
+| 完整调优 | `llmserver.json` | + 下面列出的 copy-drafter 调优 | **110 tok/s 普通输出 / 200 tok/s 代码编辑** |
+
+13 → 65 是专家驻留带来的；65 → 110/200 就是下面已经写过的窗口/lookup/suffix 草稿调优，没有新增别的机制。
 
 上面三张图就是证据：247K 上下文 111.5 tok/s、专家命中 71.6%、象棋棋盘正常渲染。
 
