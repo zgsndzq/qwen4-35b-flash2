@@ -168,10 +168,24 @@ def _stage_runtime() -> list[str]:
 
 
 def stage(exe: Path) -> Path:
-    """bin/strata.exe <- the build output, DLLs beside it."""
+    """bin/strata.exe <- the build output, DLLs beside it.
+
+    When the engine is running from bin/strata.exe the copy fails with
+    PermissionError (WinError 32): the file is locked by the running process.
+    That is the self-hosting case -- building the binary you are running inside.
+    --no-stage keeps the build output in build-dir only, so a rebuild can be
+    verified without touching the live copy; the swap then happens outside, by
+    whoever can stop the service.
+    """
     out = BIN / "strata.exe"
     out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(exe, out)
+    try:
+        shutil.copy2(exe, out)
+    except PermissionError as e:
+        print(f"warning: {out} is in use (running engine); left the build in place.\n"
+              f"  {e}\n  Re-run with --no-stage to skip staging, or stop the service first.",
+              file=sys.stderr)
+        return exe
     missing = _stage_runtime()
     if missing:
         print("warning: runtime DLL left beside the exe is stale, not found at:\n  "
@@ -184,6 +198,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default="E:/qwen4/build/qwen4-local")
     ap.add_argument("--configure-only", action="store_true")
+    ap.add_argument("--no-stage", action="store_true",
+                    help="build only; leave the output in build-dir and do not touch "
+                         "bin/strata.exe (use when the engine is running from there)")
     ap.add_argument("--section", default="common")
     ap.add_argument("--fork", default=str(FORK),
                     help="engine checkout to build (default: QWEN4_FORK or the repo root)")
@@ -228,6 +245,9 @@ def main(argv=None) -> int:
     if not exe.exists():
         print(f"build finished but {exe} is missing", file=sys.stderr)
         return 3
+    if ns.no_stage:
+        print(f"built {exe} (not staged; bin/strata.exe untouched)")
+        return 0
     out = stage(exe)
     manifest = {
         "built_at": datetime.now(timezone.utc).isoformat(),

@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """One prompt -> one answer -> one HTML file -> one browser tab.
 
-    python tests/render_html.py                          # the chess prompt, tests/out/chess.html
-    python tests/render_html.py --prompt "..." --out tests/out/x.html
-    python tests/render_html.py --no-open                # write it, do not open a browser
+    test.bat                                             # the chess prompt, runtime/out/chess.html
+    python render_html.py --prompt "..." --out out/x.html
+    python render_html.py --no-open                      # write it, do not open a browser
 
 Nothing here decides how the model should be called. The request is built the
 way llmchat builds it: src/llmchat/client.py, with the sampling and the
@@ -31,8 +31,7 @@ import webbrowser
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SRC = HERE.parent / "src"
-LLMCHAT = SRC / "llmchat"
+LLMCHAT = HERE.parent / "llmchat"        # src/llmchat, sitting next to runtime/
 sys.path.insert(0, str(LLMCHAT))
 
 import client as chat_client      # noqa: E402  (the same module llmchat's turn() calls)

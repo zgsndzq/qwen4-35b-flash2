@@ -39,7 +39,7 @@
     "--native",
     "qwen4-abliterated-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf",
     "--ple-gguf",
-    "qwen4-abliterated-iq3xxs/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00002-of-00002.gguf",
+    "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
     "--ple-io",
     "direct",
     "--kv",
