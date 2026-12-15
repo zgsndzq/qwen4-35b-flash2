@@ -59,58 +59,16 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 
 namespace strata::kernels {
 namespace {
 
 constexpr int RT_MAX_THREADS = 512;
 
-
-// ---- STRATA_MOE_CAL=token_alpha: the quality-ratio rescale, applied IN PLACE after the renorm, by ONE thread.
-// This is `strata::core::token_alpha_calibrate`'s per-token body, serially, with the SAME expressions and the
-// SAME double accumulation over the kernel's own s_ex[] (the reference's exp((double) l[e] - (double) mx)):
-//   mass_S     = sum_j ex[ids[j]]           (invalid ids skipped, as the defensive reference)
-//   mass_train = sum of the top k_train ex, repeated argmax with a strict `>` so ties keep the LOWEST index,
-//                each taken entry set to the double lowest -- no sort, as the reference;
-//   alpha_t    = (mass_S/total) / max(mass_train/total, 1e-8)     -- kMoeCalClampEps, the reference's clamp;
-//   weights[j] = (float)((double) weights[j] * alpha_t).
-// Double, not float: the reference accumulates in double and a parity test compares bit-for-bit.  The serial
-// `total` re-sums s_ex ascending -- the reference's own sum, not the fast kernel's tree bracket.  The host only
-// enters this when the env gate is on and k != k_train, so the off path stays bitwise identical.
-__device__ void moe_cal_scale_row(const int* ids_row, float* w_row, int k, double* s_ex, int n_expert,
-                                  int k_train) {
-    double total = 0.0;
-    for (int e = 0; e < n_expert; ++e) total += s_ex[e];
-    if (!(total > 0.0)) return;                      // the reference's guard, as a no-op
-    double mass_s = 0.0;
-    for (int j = 0; j < k; ++j) {
-        const int e = ids_row[j];
-        if (e < 0 || e >= n_expert) continue;        // defensive, as the reference
-        mass_s += s_ex[e];
-    }
-    const int kt = k_train < n_expert ? k_train : n_expert;   // std::min(k_train, n_expert)
-    double top = 0.0;
-    for (int i = 0; i < kt; ++i) {
-        double bv = -1.7976931348623157e308;         // numeric_limits<double>::lowest()
-        int bi = n_expert;                           // the sentinel that loses to every real index
-        for (int e = 0; e < n_expert; ++e) {
-            if (s_ex[e] > bv) { bv = s_ex[e]; bi = e; }   // strict >: the LOWEST index on a tie
-        }
-        if (bi >= n_expert) break;
-        top += bv;
-        s_ex[bi] = -1.7976931348623157e308;          // taken, as the reference's -infinity
-    }
-    const double mass_train = top / total;
-    mass_s /= total;                                 // alpha = (mass_s/total) / (top/total)
-    const double alpha = mass_s / (mass_train > 1e-8 ? mass_train : 1e-8);
-    for (int j = 0; j < k; ++j) w_row[j] = (float) ((double) w_row[j] * alpha);
-}
-
 /// One BLOCK per token, so the reductions have somewhere to happen.  `n_tokens` is 1 in decode; the grid keeps
 /// the batch case working without a second code path.
 __global__ void router_top10_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                    int* __restrict__ ids, float* __restrict__ weights, int k_train) {
+                                    int* __restrict__ ids, float* __restrict__ weights) {
     // **`s_taken` IS FIRST SO THE OTHER TWO KEEP THEIR ALIGNMENT WITHOUT AN OFFSET PARAMETER**, and `s_p`'s
     // existing `s_ex + n_expert` stays correct because it is relative to `s_ex`.  One byte per expert.
     extern __shared__ unsigned char s_raw[];
@@ -226,9 +184,6 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
         const double sc = fmax(s, 6.103515625e-05);       // 2**-14
         for (int i = 0; i < k; ++i)
             weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
-        // STRATA_MOE_CAL=token_alpha: scale the renormalised row by mass_S / max(mass_train, 1e-8).
-        if (k_train > 0 && k_train != k)
-            moe_cal_scale_row(ids + (size_t) t * k, weights + (size_t) t * k, k, s_ex, n_expert, k_train);
     }
 }
 
@@ -243,7 +198,7 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
 constexpr int RW_PER = 8;   // n_expert <= 64 * 8
 __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __restrict__ logits, int n_tokens,
                                                                int n_expert, int k, int* __restrict__ ids,
-                                                               float* __restrict__ weights, int k_train) {
+                                                               float* __restrict__ weights) {
     __shared__ double s_ex[64 * RW_PER];
     __shared__ double s_sum;
     const int t = blockIdx.x;
@@ -305,9 +260,6 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
         const double sc = fmax(s, 6.103515625e-05);       // 2**-14
         for (int i = 0; i < k; ++i)
             weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
-        // STRATA_MOE_CAL=token_alpha: scale the renormalised row by mass_S / max(mass_train, 1e-8).
-        if (k_train > 0 && k_train != k)
-            moe_cal_scale_row(ids + (size_t) t * k, weights + (size_t) t * k, k, s_ex, n_expert, k_train);
     }
 }
 #endif  // STRATA_HIP_GFX906
@@ -330,7 +282,7 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
 // kernel above.
 template <bool FORCE_SERIAL>
 __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                         int* __restrict__ ids, float* __restrict__ weights, int k_train) {
+                                         int* __restrict__ ids, float* __restrict__ weights) {
     extern __shared__ unsigned char s_raw[];
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     double* s_ex = (double*) (s_raw + taken_bytes);
@@ -418,13 +370,6 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
             ids[(size_t) t * k + lane] = my_id;
             weights[(size_t) t * k + lane] = (float) ((double) my_w / sc);
         }
-        // STRATA_MOE_CAL=token_alpha: scale the renormalised row by mass_S / max(mass_train, 1e-8).  Lane 0
-        // reads the whole row, so the sibling writes above must be visible first.
-        if (k_train > 0 && k_train != k) {
-            __syncwarp();
-            if (lane == 0)
-                moe_cal_scale_row(ids + (size_t) t * k, weights + (size_t) t * k, k, s_ex, n_expert, k_train);
-        }
     } else {   // router_top10_kernel's tail exactly: unwritten ranks keep what the buffer held and are renormalised too
         if (lane < nsel) { ids[(size_t) t * k + lane] = my_id; weights[(size_t) t * k + lane] = my_w; }
         __threadfence();
@@ -437,65 +382,49 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
             const double sc = fmax(s, 6.103515625e-05);
             for (int i = 0; i < k; ++i)
                 weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
-            // STRATA_MOE_CAL=token_alpha: scale the renormalised row by mass_S / max(mass_train, 1e-8).
-            if (k_train > 0 && k_train != k)
-                moe_cal_scale_row(ids + (size_t) t * k, weights + (size_t) t * k, k, s_ex, n_expert, k_train);
         }
     }
 }
 
-// STRATA_MOE_CAL's gate, read once per process -- the same values strata/core/moe_cal.hpp's moe_cal_enabled()
-// accepts ("token_alpha" or "1").  Anything else (or unset) leaves the kernels on their original bitwise path.
-static bool moe_cal_env_on() {
-    const char* v = std::getenv("STRATA_MOE_CAL");
-    return v != nullptr && (std::strcmp(v, "token_alpha") == 0 || std::strcmp(v, "1") == 0);
-}
-
 void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights, void* stream,
-                    int mode, int k_train) {   // mode 0: router_top10_kernel, 1: the HIP fast kernel, 2: the fast kernel's serial path
+                    int mode) {   // mode 0: router_top10_kernel, 1: the HIP fast kernel, 2: the fast kernel's serial path
     int threads = n_expert < RT_MAX_THREADS ? n_expert : RT_MAX_THREADS;
     threads = (threads + 31) & ~31;
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
     if (mode == 1) {
         router_top10_fast_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-            logits, n_tokens, n_expert, k, ids, weights, k_train);
+            logits, n_tokens, n_expert, k, ids, weights);
         return;
     }
     if (mode == 2) {
         router_top10_fast_kernel<true><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-            logits, n_tokens, n_expert, k, ids, weights, k_train);
+            logits, n_tokens, n_expert, k, ids, weights);
         return;
     }
     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-        logits, n_tokens, n_expert, k, ids, weights, k_train);
+        logits, n_tokens, n_expert, k, ids, weights);
 }
 #endif
 
 }  // namespace
 
 bool router_top10_variant(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
-                          void* stream, int variant, int k_train) {
+                          void* stream, int variant) {
 #if defined(__HIPCC__) || defined(__CUDACC__)
     if (n_tokens <= 0 || n_expert <= 64 || n_expert > 512 || k <= 0 || k > 32) return false;
     if (variant < 0 || variant > 2) return false;
-    // The env gate is read once per process; k_train <= 0 or == k disables the rescale.
-    const int kt = (moe_cal_env_on() && k_train > 0 && k_train != k) ? k_train : k;
-    launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, variant, kt);
+    launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, variant);
     return cudaGetLastError() == cudaSuccess;
 #else
     (void) logits; (void) n_tokens; (void) n_expert; (void) k; (void) ids; (void) weights; (void) stream;
     (void) variant;
-    (void) k_train;
     return false;
 #endif
 }
 
 void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
-                  void* stream, int k_train) {
-    // k_train is the trained expert count (the caller's original top-k, e.g. g.n_expert_used).  The env gate is
-    // read once per process; k_train <= 0 or == k leaves every kernel on its original bitwise path.
-    const int kt = (moe_cal_env_on() && k_train > 0 && k_train != k) ? k_train : k;
+                  void* stream) {
 #if !defined(__HIPCC__)
     // Qwen's generic route uses double exponentials, an ordered FP64 sum and
     // rank-ordered normalization.  The fast kernel preserves those bits.
@@ -503,7 +432,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     // REVIEW-NV: the batched 256x8 route (#7812, merged with #8211) is opt-in with the #8211 parts (strata/core/nv8211.hpp); otherwise the
     // 0.1.75.1 kernel below
     if (!old_cuda_router && n_tokens > 0 && n_expert == 256 && k == 8 && strata::nv8211_current()) {
-        launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1, kt);
+        launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
@@ -523,7 +452,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
         static const bool old = std::getenv("STRATA_HIP_ROUTER_OLD") != nullptr;
 #endif
         if (!old && n_tokens > 0 && n_expert > 64 && n_expert <= 512 && k > 0 && k <= 32) {
-            launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1, kt);
+            launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, 1);
             const cudaError_t e = cudaGetLastError();
             if (e != cudaSuccess) {
                 std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
@@ -553,7 +482,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 #if defined(STRATA_HIP_GFX906)
     if (n_expert <= 64 * RW_PER && !std::getenv("STRATA_ROUTER_BLOCK")) {
         router_top10_wave_kernel<<<(unsigned) n_tokens, 64, 0, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
-                                                                                       ids, weights, kt);
+                                                                                       ids, weights);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
@@ -571,7 +500,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     const size_t smem =
         taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-        logits, n_tokens, n_expert, k, ids, weights, kt);
+        logits, n_tokens, n_expert, k, ids, weights);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));

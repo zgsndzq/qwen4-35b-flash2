@@ -222,90 +222,6 @@ RouteResidentCfg& route_resident_cfg() {
     (void) parsed;
     return c;
 }
-// STRATA_MOE_CAL observability: one 4-u64 device counter per GPU, allocated outside graph capture and read back at
-// exit (same pattern as route-resident above). [0] windows calibrated, [1] expert entries skipped,
-// [2] sum of alpha*1000, [3] calibrated rows. The GPU pointer is grabbed once in init() and passed to every launch,
-// so a layer split or a helper launch thread never has to choose a device at launch time.
-struct MoeCalCfg;
-MoeCalCfg& moe_cal_cfg();
-struct MoeCalCfg {
-    std::mutex mu;
-    std::map<int, unsigned long long*> blocks;
-    unsigned long long* stats_on(int dev) {
-        if (dev < 0) return nullptr;
-        // Only allocate / register the dump when calibration is actually opted in (same text gate as the verifier
-        // below): otherwise an engine that never calibrates would still print a "0 windows" line at exit.
-        static const bool cal_on = [] {
-            const char* v = std::getenv("STRATA_MOE_CAL");
-            return v != nullptr && (std::strcmp(v, "token_alpha") == 0 || std::strcmp(v, "1") == 0);
-        }();
-        if (!cal_on) return nullptr;
-        std::lock_guard<std::mutex> lk(mu);
-        const auto it = blocks.find(dev);
-        if (it != blocks.end()) return it->second;
-        unsigned long long* p = nullptr;
-        {
-            const OnDevice on(dev);
-            if (cudaMalloc((void**) &p, 4 * sizeof(unsigned long long)) != cudaSuccess ||
-                cudaMemset(p, 0, 4 * sizeof(unsigned long long)) != cudaSuccess) {
-                (void) cudaGetLastError();
-                if (p != nullptr) cudaFree(p);
-                p = nullptr;
-            }
-        }
-        if (blocks.empty() && p != nullptr) {
-            std::atexit([] {
-                MoeCalCfg& c = moe_cal_cfg();
-                for (const auto& kv : c.blocks) {
-                    if (kv.second == nullptr) continue;
-                    unsigned long long h[4] = {};
-                    if (cudaSetDevice(kv.first) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
-                        cudaMemcpy(h, kv.second, sizeof(h), cudaMemcpyDeviceToHost) != cudaSuccess) {
-                        (void) cudaGetLastError();
-                        continue;
-                    }
-                    if (h[0] == 0) continue;   // the periodic serve-status report already drained it
-                    const double avg_alpha = h[3] ? (double) h[2] / 1000.0 / (double) h[3] : 0.0;
-                    std::fprintf(stderr,
-                                 "moe-cal: GPU %d: %llu windows calibrated, %llu expert entries skipped, "
-                                 "%llu rows scaled, mean alpha=%.4f\n",
-                                 kv.first, h[0], h[1], h[3], avg_alpha);
-                }
-            });
-        }
-        blocks[dev] = p;
-        return p;
-    }
-};
-MoeCalCfg& moe_cal_cfg() {
-    static MoeCalCfg c;
-    return c;
-}
-std::string moe_cal_report(int dev) {
-    MoeCalCfg& c = moe_cal_cfg();
-    unsigned long long* p = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(c.mu);
-        const auto it = c.blocks.find(dev);
-        if (it == c.blocks.end()) return std::string();
-        p = it->second;
-    }
-    if (p == nullptr) return std::string();
-    unsigned long long h[4] = {};
-    if (cudaSetDevice(dev) != cudaSuccess || cudaMemcpy(h, p, sizeof(h), cudaMemcpyDeviceToHost) != cudaSuccess ||
-        cudaMemset(p, 0, sizeof(h)) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return std::string();
-    }
-    if (h[0] == 0) return std::string();
-    const double avg_alpha = h[3] ? (double) h[2] / 1000.0 / (double) h[3] : 0.0;
-    char b[192];
-    std::snprintf(b, sizeof b,
-                  "strata serve: moe-cal: %llu windows, %llu expert entries skipped, %llu rows scaled, "
-                  "mean alpha=%.4f (1.0000 = no rescale)\n",
-                  h[0], h[1], h[3], avg_alpha);
-    return std::string(b);
-}
 inline bool g_lfuse_gate() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE_GATE"); return v == nullptr || v[0] != '0'; }(); return on; }
 inline bool g_lfuse_pair() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE_PAIR"); return v == nullptr || v[0] != '0'; }(); return on; }
 inline bool g_qdedup() { static const bool on = [] { const char* v = std::getenv("STRATA_VERIFY_QDEDUP"); return v != nullptr && std::atoi(v) != 0; }(); return on; }
@@ -1207,7 +1123,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     release_gpu_within_fn().store(&release_live_verifiers_within);
     cudaGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
     rr_stats_ = route_resident_cfg().stats_on(device_);   // STRATA_ROUTE_RESIDENT: this GPU's counters, outside graph capture
-    moe_cal_stats_ = moe_cal_cfg().stats_on(device_);      // STRATA_MOE_CAL: counters outside graph capture, dumped at exit
     strata::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
     strata::kernels::fused_gr_persist_init();   // opt-in STRATA_HC_PERSIST=1 (HIP)
     wt_ = &wt;
@@ -1972,27 +1887,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     constexpr bool tail_renorm_env = false;
 #else
     static const bool tail_renorm_env = route_tail_renorm_env_on(std::getenv("STRATA_ROUTE_TAIL_RENORM"));
-#endif
-    // STRATA_MOE_CAL=token_alpha (src/1.md section 3.3): when set, the tail-skip below uses the trained quality
-    // ratio alpha = mass_S/mass_train instead of adding back the row's original sum.  Same text gate as the
-    // launcher in verify_kernels.cu and core/moe_cal.hpp's moe_cal_enabled(); unset/unknown -> original path.
-    // Read once per process like the other gates above, so a graph capture never straddles the two kernels.
-#if defined(STRATA_GPU_METAL)
-    constexpr bool moe_cal_env = false;
-#else
-    static const bool moe_cal_env = [] {
-        const char* v = std::getenv("STRATA_MOE_CAL");
-        const bool on = v != nullptr && (std::strcmp(v, "token_alpha") == 0 || std::strcmp(v, "1") == 0);
-        const char* ren = std::getenv("STRATA_ROUTE_TAIL_RENORM");
-        const bool ren_on = route_tail_renorm_env_on(ren);
-        const int rank = strata::core::tail_skip_rank();
-        std::fprintf(stderr,
-                     "strata moe-cal: STRATA_MOE_CAL=%s TAIL_RENORM=%s TAIL_SKIP=%d -> %s\n",
-                     v ? v : "(unset)", ren ? ren : "(unset)", rank,
-                     (on && ren_on && rank > 0) ? "ACTIVE (token_alpha replaces tail renorm)"
-                                                : "INACTIVE (quality calibration will NOT run)");
-        return on;
-    }();
 #endif
     const bool batch_pdl =
 #ifdef STRATA_Q4_OPT
@@ -3571,7 +3465,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (native_router_enabled() && NE == 512 && K == 10)
                     native_router_top10_multi(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, cs);
                 else
-                    router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs, (int) g.n_expert_used);
+                    router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
             } catch (const std::exception& e) { err = "verify router (loop): " + std::string(e.what()); return false; }
 #ifdef STRATA_Q4_OPT
         } else if (route_native_multi) {
@@ -3651,18 +3545,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             strata::kernels::route_marginal_stats(ids_ + tb * K, n, (int) K, rs_dev_ + ((size_t) T * (size_t) g.n_layers + (size_t) l) * 16, cs);
         if (tail_renorm_env && !ar_on() && !batch_rec_ && remote_opt_ == nullptr && hits_.d_res != nullptr &&
             strata::core::tail_skip_rank() > 0) {
-            if (moe_cal_env) {
-                // Quality-ratio variant: same skip set, but kept weights scaled by mass_S/mass_train.  Need the
-                // router's logits for the full softmax; k_train is the trained top-k (g.n_expert_used).  With the
-                // env off this call is never reached, so the original path below keeps its exact old bits.
-                route_tail_renorm_calibrated(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K,
-                                             hits_.d_res + l * g.n_expert, n, (int) K, (int) g.n_expert,
-                                             strata::core::tail_skip_rank(), (int) g.n_expert_used, cs,
-                                             moe_cal_stats_);
-            } else {
-                route_tail_renorm(ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n, (int) K, (int) g.n_expert,
-                                  strata::core::tail_skip_rank(), cs);
-            }
+            route_tail_renorm(ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n, (int) K, (int) g.n_expert,
+                              strata::core::tail_skip_rank(), cs);
         }
         if (ar_on()) {
 #ifdef STRATA_Q4_OPT

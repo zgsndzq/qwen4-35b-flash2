@@ -10,7 +10,6 @@
 // near-ties (where a float difference decides).  It also asserts that the 2**-14 CLAMP CANNOT TRIGGER for this
 // model's geometry - see below - so the absence of a clamp test is a proven fact rather than an omission.
 #include "strata/kernels/router_top10.hpp"
-#include "strata/core/moe_cal.hpp"
 
 #include <cuda_runtime.h>
 
@@ -108,55 +107,6 @@ int run_case(const char* name, const std::vector<float>& logits, int n_tokens, i
     return (int) (id_bad + w_bad);
 }
 
-// STRATA_MOE_CAL=token_alpha parity: with the gate on and k_train != k, the calibrated kernel must equal the
-// plain (renormalised) run's weights scaled by the host reference token_alpha_calibrate.  The selection
-// (ids) must not change: calibration only rescales the renormalised row.  The caller sets the env gate.
-int run_calibrated_case(const char* name, const std::vector<float>& logits, int n_tokens, int n_expert, int k,
-                        int k_train, double tol) {
-    // 1. plain path (k_train default 0) -> renormalised ids/weights from the kernel
-    float* d_l = nullptr;
-    int* d_ids = nullptr;
-    float* d_w = nullptr;
-    check(cudaMalloc(&d_l, logits.size() * sizeof(float)), "calib malloc logits");
-    check(cudaMalloc(&d_ids, (size_t) n_tokens * k * sizeof(int)), "calib malloc ids");
-    check(cudaMalloc(&d_w, (size_t) n_tokens * k * sizeof(float)), "calib malloc w");
-    check(cudaMemcpy(d_l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "calib copy logits");
-    strata::kernels::router_top10(d_l, n_tokens, n_expert, k, d_ids, d_w, nullptr);   // k_train = 0
-
-    std::vector<int> p_ids((size_t) n_tokens * k);
-    std::vector<float> p_w((size_t) n_tokens * k);
-    check(cudaMemcpy(p_ids.data(), d_ids, p_ids.size() * sizeof(int), cudaMemcpyDeviceToHost), "calib back ids");
-    check(cudaMemcpy(p_w.data(), d_w, p_w.size() * sizeof(float), cudaMemcpyDeviceToHost), "calib back w");
-
-    // 2. host reference: scale the plain renormalised weights by the quality ratio
-    strata::core::token_alpha_calibrate(logits.data(), n_tokens, n_expert, p_w.data(), p_ids.data(), k, k_train);
-
-    // 3. calibrated kernel: same buffers, k_train set, gate on (env set by the caller)
-    check(cudaMemset(d_w, 0, p_w.size() * sizeof(float)), "calib clear w");
-    strata::kernels::router_top10(d_l, n_tokens, n_expert, k, d_ids, d_w, nullptr, k_train);
-    std::vector<int> c_ids((size_t) n_tokens * k);
-    std::vector<float> c_w((size_t) n_tokens * k);
-    check(cudaMemcpy(c_ids.data(), d_ids, c_ids.size() * sizeof(int), cudaMemcpyDeviceToHost), "calib back c_ids");
-    check(cudaMemcpy(c_w.data(), d_w, c_w.size() * sizeof(float), cudaMemcpyDeviceToHost), "calib back c_w");
-
-    long long id_bad = 0, w_bad = 0;
-    double worst = 0;
-    for (size_t i = 0; i < c_ids.size(); ++i) {
-        if (c_ids[i] != p_ids[i]) ++id_bad;
-        const double ref = (double) p_w[i];
-        const double rel = std::fabs((double) c_w[i] - ref) /
-                           (std::fabs(ref) > 1e-30 ? std::fabs(ref) : 1e-30);
-        worst = std::max(worst, rel);
-        if (!(rel <= tol)) ++w_bad;
-    }
-    std::printf("  %-26s ids %s (%lld bad)   calibrated vs host worst rel %.3e (%lld over tol)\n", name,
-                id_bad ? "*** WRONG ***" : "exact", id_bad, worst, w_bad);
-    cudaFree(d_l);
-    cudaFree(d_ids);
-    cudaFree(d_w);
-    return (int) (id_bad + w_bad);
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -209,30 +159,9 @@ int main(int argc, char** argv) {
         ++bad;
     }
 
-    // ---- STRATA_MOE_CAL=token_alpha (selftest only): the calibrated kernel must equal the host reference
-    // token_alpha_calibrate applied to the plain run's renormalised weights.  k_train=8 (q4_lite's n_expert_used)
-    // with k=10, so k_train != k and the calibration path is taken.  The gate is unset afterwards.
-    if (selftest) {
-        std::printf("calibration (STRATA_MOE_CAL=token_alpha, k_train=8):\n");
-#ifdef _WIN32
-        _putenv("STRATA_MOE_CAL=token_alpha");
-#else
-        setenv("STRATA_MOE_CAL", "token_alpha", 1);
-#endif
-        bad += run_calibrated_case("calib random normal", a, NT, NE, K, 8, 1e-5);
-        bad += run_calibrated_case("calib all equal (ties)", b, NT, NE, K, 8, 1e-5);
-        bad += run_calibrated_case("calib dominant expert", d, NT, NE, K, 8, 1e-5);
-#ifdef _WIN32
-        _putenv("STRATA_MOE_CAL=");   // empty value -> gate off (equivalent to unset for both gates)
-#else
-        unsetenv("STRATA_MOE_CAL");
-#endif
-    }
-
     std::printf("\nrouter_top10: %d failures over 4 distributions x %d tokens x %d experts, top-%d\n", bad, NT, NE,
                 K);
     if (bad) return 1;
     if (selftest) std::printf("router_top10_parity OK\n");
     return 0;
 }
-

@@ -26,9 +26,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cmath>
-#include <cstring>
-#include <limits>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -3098,113 +3095,6 @@ __global__ void __launch_bounds__(NT) route_tail_renorm_kernel(const int32_t* __
         }
     }
 }
-// STRATA_MOE_CAL=token_alpha (src/1.md section 3.3): the SAME tail-skip set as route_tail_renorm_kernel above,
-// but the kept weights are scaled by the TRAINED quality ratio alpha_t = mass_S / max(mass_train, 1e-8) instead
-// of back to the row's original sum.  p = softmax(logits) over ALL n_expert experts; mass_S = sum of the KEPT
-// (not skipped) served probabilities; mass_train = sum of the top k_train probabilities.  This is
-// `strata::core::token_alpha_calibrate`'s per-token body with the skip set applied, using moe_cal_scale_row's
-// double expressions: exp((double) l[e] - (double) mx), one ascending serial sum, repeated argmax with a strict
-// `>` (ties keep the LOWEST index, a taken entry becomes -infinity) - no sort.  The original kernel above is
-// untouched and stays the bitwise path when the env gate is off.
-constexpr int kMoeCalWorkers = 8;   // tokens in flight at once; each worker owns one s_ex[n_expert] scratch
-
-template <int NT>
-__global__ void __launch_bounds__(NT) route_tail_renorm_calibrated_kernel(const float* __restrict__ logits,
-                                                                          const int32_t* __restrict__ ids,
-                                                                          float* __restrict__ w,
-                                                                          const int32_t* __restrict__ res, int n_tok,
-                                                                          int k, int n_expert, int tail_rank,
-                                                                          int k_train,
-                                                                          unsigned long long* __restrict__ stats) {
-    __shared__ int32_t s_ids[NT];
-    __shared__ uint8_t s_skip[NT];
-    extern __shared__ double s_ex[];          // kMoeCalWorkers * n_expert doubles, sized at launch
-    const int tid = threadIdx.x;
-    const int n = n_tok * k;
-    // stats[0]: windows in which the calibration kernel actually ran.
-    if (stats != nullptr && tid == 0) atomicAdd(&stats[0], 1ull);
-
-    int32_t eid = -1;
-    if (tid < n) {
-        eid = ids[tid];
-        s_ids[tid] = eid;
-    } else {
-        s_ids[tid] = -1;
-    }
-    __syncthreads();
-
-    // exactly route_tail_renorm_kernel's skip rule: an expert absent from the resident table and served only at
-    // rank >= tail_rank (min rank across the window's rows) is skipped
-    uint8_t sk = 0;
-    if (tid < n && eid >= 0 && eid < n_expert && res[eid] < 0) {
-        int min_r = k;
-        for (int j = 0; j < n; ++j) {
-            if (s_ids[j] == eid) {
-                const int rj = j % k;
-                if (rj < min_r) min_r = rj;
-            }
-        }
-        if (min_r >= tail_rank) sk = 1;
-    }
-    s_skip[tid] = sk;
-    // stats[1]: expert entries actually dropped by the skip rule (one increment per skipped entry).
-    if (stats != nullptr && tid < n && sk) atomicAdd(&stats[1], 1ull);
-    __syncthreads();
-
-    // The quality-ratio rescale, kMoeCalWorkers tokens at a time; each worker serially repeats the reference's
-    // per-token body over its tokens (decode's n_tok is <= kMoeCalWorkers, so one pass covers the window).
-    if (tid < kMoeCalWorkers) {
-        double* ex = s_ex + (size_t) tid * n_expert;
-        for (int t = tid; t < n_tok; t += kMoeCalWorkers) {
-            const float* l = logits + (size_t) t * n_expert;
-            // Device-safe literals: std::numeric_limits<T>::lowest()/infinity() and std::max() are host-only
-            // constexpr under this nvcc config (no --expt-relaxed-constexpr).  Same values moe_cal_scale_row
-            // uses in router_top10.cu, so the parity target stays identical.
-            float mx = -3.4028234663852886e38f;             // numeric_limits<float>::lowest()
-            for (int e = 0; e < n_expert; ++e) mx = fmaxf(mx, l[e]);
-            double total = 0.0;
-            for (int e = 0; e < n_expert; ++e) {
-                ex[e] = std::exp((double) l[e] - (double) mx);
-                total += ex[e];
-            }
-            if (!(total > 0.0)) continue;   // the reference's guard: no scaling
-
-            double mass_s = 0.0;
-            for (int j = 0; j < k; ++j) {
-                const int e = s_ids[t * k + j];
-                if (e < 0 || e >= n_expert) continue;      // defensive, as the reference
-                if (s_skip[t * k + j]) continue;           // skipped: not part of the served universe
-                mass_s += ex[e];
-            }
-
-            const int kt = k_train < n_expert ? k_train : n_expert;   // std::min(k_train, n_expert)
-            double top = 0.0;
-            for (int i = 0; i < kt; ++i) {
-                double bv = -1.7976931348623157e308;         // numeric_limits<double>::lowest()
-                int bi = n_expert;                          // the sentinel that loses to every real index
-                for (int e = 0; e < n_expert; ++e) {
-                    if (ex[e] > bv) { bv = ex[e]; bi = e; } // strict >: the LOWEST index on a tie
-                }
-                if (bi >= n_expert) break;
-                top += bv;
-                ex[bi] = -1.7976931348623157e308;          // taken, as the reference's -infinity
-            }
-
-            const double mass_train = top / total;
-            mass_s /= total;                                // alpha = (mass_s/total) / (top/total)
-            const double alpha = mass_s / (mass_train > 1e-8 ? mass_train : 1e-8);   // kMoeCalClampEps
-            for (int j = 0; j < k; ++j) {
-                w[t * k + j] = s_skip[t * k + j] ? 0.0f : (float) ((double) w[t * k + j] * alpha);
-            }
-            // stats[2]/[3]: alpha*1000 sum and calibrated-row count (one increment per token whose mass was sane).
-            if (stats != nullptr) {
-                atomicAdd(&stats[2], (unsigned long long) (alpha * 1000.0));
-                atomicAdd(&stats[3], 1ull);
-            }
-        }
-    }
-}
-
 // The same plan in one block of 128 threads (n <= 128): thread i owns entry i. Groups are the distinct experts in
 // order of first occurrence; group g's entries are its occurrences in increasing i - exactly the loop above
 // (S26: the one-thread loop took ~44 us per call on gfx1151, 48 per window).
@@ -3738,42 +3628,6 @@ void route_tail_renorm(const int32_t* ids, float* weights, const int32_t* res_la
     }
     check("route_tail_renorm");
 }
-// STRATA_MOE_CAL=token_alpha's tail-renorm variant: the quality-ratio kernel above.  Reads the env gate (the
-// same text rule as moe_cal.hpp's moe_cal_enabled(): "token_alpha" or "1"; anything else is off) and returns
-// WITHOUT touching `weights` when it is off, so the call site can always call it.
-void route_tail_renorm_calibrated(const float* logits, const int32_t* ids, float* weights, const int32_t* res_layer,
-                                  int n_tok, int k, int n_expert, int tail_rank, int k_train, void* stream,
-                                  unsigned long long* stats) {
-    const char* cal = std::getenv("STRATA_MOE_CAL");
-    const bool on = cal != nullptr && (std::strcmp(cal, "token_alpha") == 0 || std::strcmp(cal, "1") == 0);
-    if (!on) return;
-    if (logits == nullptr || ids == nullptr || weights == nullptr || res_layer == nullptr) return;
-    if (n_tok <= 0 || k <= 0 || n_expert <= 0 || tail_rank <= 0 || k_train <= 0) return;
-    const int n_entries = n_tok * k;
-    const size_t smem = (size_t) kMoeCalWorkers * (size_t) n_expert * sizeof(double);
-    if (smem > 48u * 1024u) {
-        std::fprintf(stderr, "route_tail_renorm_calibrated: %d experts needs %zu bytes of shared memory\n", n_expert,
-                     smem);
-        std::exit(1);
-    }
-    if (n_entries > kResidentPlanNarrow) {
-        if (kResidentPlanMax > kResidentPlanNarrow && n_entries <= kResidentPlanMax)
-            route_tail_renorm_calibrated_kernel<kResidentPlanMax><<<1, kResidentPlanMax, smem,
-                                                                    (cudaStream_t) stream>>>(
-                    logits, ids, weights, res_layer, n_tok, k, n_expert, tail_rank, k_train, stats);
-        else {
-            std::fprintf(stderr, "route_tail_renorm_calibrated: %d entries, at most %d\n", n_entries,
-                         kResidentPlanMax);
-            std::exit(1);
-        }
-    } else {
-        route_tail_renorm_calibrated_kernel<kResidentPlanNarrow><<<1, kResidentPlanNarrow, smem,
-                                                                (cudaStream_t) stream>>>(
-            logits, ids, weights, res_layer, n_tok, k, n_expert, tail_rank, k_train, stats);
-    }
-    check("route_tail_renorm_calibrated");
-}
-
 void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream) {
     wait_flag_ge_or_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value, skip);
     check("wait_flag_ge_or");

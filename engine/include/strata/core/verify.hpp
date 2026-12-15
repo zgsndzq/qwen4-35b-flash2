@@ -676,7 +676,6 @@ private:
     float* logit_bias_device_ = nullptr;
     int device_ = -1;                    ///< the device `init` ran on: run/commit switch to it (layer split)
     unsigned long long* rr_stats_ = nullptr;   ///< STRATA_ROUTE_RESIDENT's counters on device_ (#1578); null: none
-    unsigned long long* moe_cal_stats_ = nullptr;  ///< STRATA_MOE_CAL's 4-u64 counters on device_; null: not opted in
     std::atomic<bool> released_{false};  ///< #267: release_gpu_waits ran (maybe on the watchdog thread): no more windows
     bool all_resident_ = false;           ///< 100% of experts in [lb_, le_) resident in VRAM: zero-doorbell graph
     /// #871: the zero-doorbell graph plans from the device residency table alone, so it is only right while every
@@ -958,9 +957,5 @@ private:
     float* hist_snap_ = nullptr;                              // T * NG_HIST * NG_HC_DIM
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;
 };
-
-/// STRATA_MOE_CAL observability: read back this device's calibration counters, append one line to `out`, and reset
-/// them. Empty when calibration is not opted in. Called from the periodic serve-status log, not from graph capture.
-std::string moe_cal_report(int dev);
 
 }  // namespace strata::core

@@ -142,3 +142,6 @@ config-backup-*/
 
 # chat sessions written by our own testing: local state, never part of a release
 /llmchat/data/
+
+# one-prompt smoke output of runtime/render_html.py
+/runtime/out/
