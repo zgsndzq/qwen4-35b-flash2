@@ -4614,7 +4614,7 @@ class Service:
         self.allowed_hosts: list[str] = []
         self.host_names: set[str] = set(LOOPBACK_NAMES)
         self.status = {"busy": False, "queued": 0}      # GET /status: what the model is doing right now
-        self.rate = collections.deque(maxlen=32)        # (time, generated) samples for the live tok/s window
+        self.rate = collections.deque(maxlen=8192)      # (time, generated) samples for the live tok/s window
         # "parallel" (the engine's batch slots): every running request's own status and rate window; self.status
         # then says busy while any runs and shows the newest one
         self.live_reqs: dict[int, tuple[dict, collections.deque]] = {}
@@ -6426,7 +6426,24 @@ class Service:
                     s["phase"] = "tool call complete"
                 s["tail"] = ((s.get("tail") or "") + (ev.text or ""))[-600:]
 
-    def _progress(self, last_print, every=1.0, st=None):
+    @staticmethod
+    def _window_rate(s, samples, now, window_s=3.0):
+        """Tokens per second over the last `window_s` seconds (0 while stalled); the mean so far before the window fills."""
+        started = s.get("first_token")
+        if started is None:
+            return 0.0
+        if now - started <= window_s or not samples:
+            return s["generated"] / max(RATE_MIN_SPAN_S, now - started)
+        cutoff = now - window_s
+        base = 0
+        for t, n in samples:
+            if t <= cutoff:
+                base = n
+            else:
+                break
+        return max(0.0, (s["generated"] - base) / window_s)
+
+    def _progress(self, last_print, every=1.0, st=None, rate=None):
         """A progress line in the server window every `every` seconds while a request runs."""
         now = time.time()
         if now - last_print < every:
@@ -6439,12 +6456,14 @@ class Service:
             done = f"{pr[0]:,} of {pr[1]:,}" if pr and pr[1] else f"{s.get('prompt_tokens', 0):,}"   # as read (#29)
             print(f"[strata] reading the prompt: {done} tokens, {el:.0f} s so far", flush=True)
         else:
-            rate = s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
+            samples = self.rate if (rate is None and (st is None or st is self.status)) else (rate or ())
+            mean = s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
+            recent = self._window_rate(s, samples, now)
             # #984: while a thinking budget applies, the thinking line shows it, not the request's max_tokens
             limit = (f"budget {s['thinking_budget']} (max {s.get('max_tokens')})"
                      if s["phase"] == "thinking" and s.get("thinking_budget") else f"max {s.get('max_tokens')}")
-            print(f"[strata] {s['phase']}: {s['generated']} of {limit} tokens, {rate:.1f} tok/s, "
-                  f"{el:.0f} s", flush=True)
+            print(f"[strata] {s['phase']}: {s['generated']} of {limit} tokens, {mean:.1f} tok/s avg, "
+                  f"{recent:.1f} tok/s 3s, {el:.0f} s", flush=True)
         return now
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
@@ -6602,7 +6621,7 @@ class Service:
         # window (self.status says busy while any runs); one at a time they are self.status / self.rate, as before
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
-        rate = collections.deque(maxlen=32) if par else self.rate
+        rate = collections.deque(maxlen=8192) if par else self.rate
         request_id = uuid.uuid4().hex[:12]
         setattr(cancel, "_strata_request_id", request_id)
         deadline = time.monotonic() + self.queue_timeout_s if self.queue_timeout_s is not None else None
@@ -6736,7 +6755,7 @@ class Service:
                             last_out = time.perf_counter()
                             for t in gen:
                                 if t is None:               # heartbeat while the engine is quiet
-                                    last_print = self._progress(last_print, st=st)
+                                    last_print = self._progress(last_print, st=st, rate=rate)
                                     last_out = time.perf_counter()
                                     yield "ping", None
                                     continue
@@ -6773,7 +6792,7 @@ class Service:
                                 else:
                                     evs = cut(parser.feed(piece))
                                 self._note(n, evs, st, rate)
-                                last_print = self._progress(last_print, st=st)
+                                last_print = self._progress(last_print, st=st, rate=rate)
                                 for ev in evs:
                                     if self.reasoning_loop_recovery and ev.kind == "reasoning":
                                         reasoning_text += ev.text or ""
