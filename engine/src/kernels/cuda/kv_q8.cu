@@ -177,11 +177,16 @@ __global__ void kv_gather_q8_kernel(const int8_t* __restrict__ k_q, const int8_t
     const char4 kc = reinterpret_cast<const char4*>(k_q + row * head_dim)[q4];
     const char4 vc = reinterpret_cast<const char4*>(v_q + row * head_dim)[q4];
     ushort4 ko, vo;
-    if (STRATA_KVF8_IS(fp8)) {   // --kv fp8: E4M3 bytes (kv_fp8.hpp)
-        ko.x = f16_from_f32(kv_fp8_to_f32((uint8_t) kc.x) * ks); ko.y = f16_from_f32(kv_fp8_to_f32((uint8_t) kc.y) * ks);
-        ko.z = f16_from_f32(kv_fp8_to_f32((uint8_t) kc.z) * ks); ko.w = f16_from_f32(kv_fp8_to_f32((uint8_t) kc.w) * ks);
-        vo.x = f16_from_f32(kv_fp8_to_f32((uint8_t) vc.x) * vs); vo.y = f16_from_f32(kv_fp8_to_f32((uint8_t) vc.y) * vs);
-        vo.z = f16_from_f32(kv_fp8_to_f32((uint8_t) vc.z) * vs); vo.w = f16_from_f32(kv_fp8_to_f32((uint8_t) vc.w) * vs);
+    if (STRATA_KVF8_IS(fp8)) {   // --kv fp8: E4M3 bytes (kv_fp8.hpp); sm_89+ converts each pair natively
+        float a, b;
+        const uint16_t k01 = (uint16_t) ((uint8_t) kc.x) | ((uint16_t) ((uint8_t) kc.y) << 8);
+        const uint16_t k23 = (uint16_t) ((uint8_t) kc.z) | ((uint16_t) ((uint8_t) kc.w) << 8);
+        const uint16_t v01 = (uint16_t) ((uint8_t) vc.x) | ((uint16_t) ((uint8_t) vc.y) << 8);
+        const uint16_t v23 = (uint16_t) ((uint8_t) vc.z) | ((uint16_t) ((uint8_t) vc.w) << 8);
+        kv_fp8x2_to_f32x2(k01, a, b); ko.x = f16_from_f32(a * ks); ko.y = f16_from_f32(b * ks);
+        kv_fp8x2_to_f32x2(k23, a, b); ko.z = f16_from_f32(a * ks); ko.w = f16_from_f32(b * ks);
+        kv_fp8x2_to_f32x2(v01, a, b); vo.x = f16_from_f32(a * vs); vo.y = f16_from_f32(b * vs);
+        kv_fp8x2_to_f32x2(v23, a, b); vo.z = f16_from_f32(a * vs); vo.w = f16_from_f32(b * vs);
     } else {
     ko.x = f16_from_f32((float) kc.x * ks); ko.y = f16_from_f32((float) kc.y * ks);
     ko.z = f16_from_f32((float) kc.z * ks); ko.w = f16_from_f32((float) kc.w * ks);

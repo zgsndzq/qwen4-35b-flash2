@@ -182,6 +182,7 @@ template <bool Q4>
 __global__ void __launch_bounds__(256) df2_select_tree_kernel(
     const float* __restrict__ hp, const float* __restrict__ unary, const int32_t* __restrict__ tok,
     const uint16_t* __restrict__ pred_cb, const uint16_t* __restrict__ succ_cb, int rank, int rows,
+    int max_depth,
     const int32_t* __restrict__ anchor_tok, int32_t* __restrict__ out_tok, int32_t* __restrict__ out_parent,
     int32_t* __restrict__ out_depth, uint32_t* __restrict__ out_anc, float* __restrict__ out_reach,
     int32_t* __restrict__ flat_tok, float* __restrict__ flat_prob,
@@ -195,11 +196,11 @@ __global__ void __launch_bounds__(256) df2_select_tree_kernel(
     __shared__ uint32_t t_anc[kTreeMaxT];
     __shared__ float t_reach[kTreeMaxT];
 
-    __shared__ int32_t f_par[64];
-    __shared__ int32_t f_dep[64];
-    __shared__ int32_t f_tok[64];
-    __shared__ int32_t f_j[64];
-    __shared__ float f_reach[64];
+    __shared__ int32_t f_par[256];
+    __shared__ int32_t f_dep[256];
+    __shared__ int32_t f_tok[256];
+    __shared__ int32_t f_j[256];
+    __shared__ float f_reach[256];
     __shared__ int f_n;
     __shared__ int cur_prev;
     __shared__ int cur_depth;
@@ -251,7 +252,7 @@ __global__ void __launch_bounds__(256) df2_select_tree_kernel(
             __syncthreads();
         }
 
-        if (u < rows && cur_depth < rows) {
+        if (u < rows && cur_depth < max_depth) {
             const int d = cur_depth;
             const int prev = cur_prev;
             if constexpr (Q4) {
@@ -307,7 +308,7 @@ __global__ void __launch_bounds__(256) df2_select_tree_kernel(
                 const float inv_z = z > 0.0f ? (p_in_top16 / z) : 0.0f;
                 uint32_t used_mask = 0u;
                 const int k_push = rows < kDf2TopK ? rows : kDf2TopK;
-                for (int k = 0; k < k_push && f_n < 64; ++k) {
+                for (int k = 0; k < k_push && f_n < 256; ++k) {
                     int bj = -1;
                     float bv = -1e30f;
                     for (int j = 0; j < kDf2TopK; ++j) {
@@ -381,11 +382,13 @@ __global__ void __launch_bounds__(S) gdn_conv_l2_tree_kernel(
 
 // ============================================================================
 // 3. 0-ULP Bit-Exact 1-Warp BV=8 Heavy-Child-Last DFS GDN Tree Verify (PDL)
-//    Theorem: for any rooted tree of T <= 14, visiting each branching node's
+//    Theorem: for any rooted tree of T <= 17, visiting each branching node's
 //    heaviest child LAST and popping the saved parent state right before it
-//    bounds stack depth <= 2 (exhaustively verified on all 5,914 trees T=1..8).
+//    bounds stack depth <= 2 (exhaustively verified on all 5,914 trees T=1..8;
+//    T=9..17 by the light-child-chain size bound 3,8,18,38... below). s_stack keeps a
+//    third slot as margin so a depth-2 peak can never overflow the 2 slots the packing uses.
 //    Grid: (h_v, S/8) = 512 CTAs; Block: 32 threads (1 warp, 0 __syncthreads).
-//    SMEM: 9,280 B (< 10 KiB), STACK: 0 B, 0-ULP bitwise equal to gdn_step_norm_multi.
+//    SMEM: 13,312 B (< 14 KiB, 3 stack slots), STACK: 0 B, 0-ULP bitwise equal to gdn_step_norm_multi.
 // ============================================================================
 constexpr int kTreeDfsCols = 8;
 constexpr int kTreeDfsRG = 4;
@@ -396,7 +399,7 @@ __global__ void __launch_bounds__(32) gdn_tree_dfs_split8_kernel(
     const float* gate_, const float* beta_, float* y_raw_,
     int h_k, int h_v, int T, const int32_t* d_dfs_ops_) {
     __shared__ __align__(16) float sk[S], sq[S];
-    __shared__ float s_stack[2][kTreeDfsRPG][32];
+    __shared__ float s_stack[3][kTreeDfsRPG][32];
 
     const int head = (int) blockIdx.x;
     const int c0 = (int) blockIdx.y * kTreeDfsCols;
@@ -848,16 +851,18 @@ void df2_select_tree(const float* hp, const float* unary, const int32_t* tok,
                      const int32_t* anchor_tok, int32_t* out_tok, int32_t* out_parent,
                      int32_t* out_depth, uint32_t* out_anc, float* out_reach,
                      int32_t* flat_tok, float* flat_prob, void* stream, bool cb_q4,
-                     const float* log_z_tail) {
+                     const float* log_z_tail, int max_depth) {
     if (rank != 256) throw std::invalid_argument("df2_select_tree: selector rank must be 256");
-    if (rows < 1 || rows >= kTreeMaxT) throw std::invalid_argument("df2_select_tree: rows must be in [1, 7]");
+    if (rows < 1 || rows >= kTreeMaxT) throw std::invalid_argument("df2_select_tree: rows must be in [1, 15]");
+    if (max_depth < 0) max_depth = rows;
+    if (max_depth < 1 || max_depth > rows) throw std::invalid_argument("df2_select_tree: max_depth must be in [1, rows]");
     if (cb_q4) {
         df2_select_tree_kernel<true><<<1, 256, 0, (cudaStream_t) stream>>>(
-            hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
+            hp, unary, tok, pred_cb, succ_cb, rank, rows, max_depth, anchor_tok,
             out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
     } else {
         df2_select_tree_kernel<false><<<1, 256, 0, (cudaStream_t) stream>>>(
-            hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
+            hp, unary, tok, pred_cb, succ_cb, rank, rows, max_depth, anchor_tok,
             out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
     }
     check("df2_select_tree");
@@ -878,11 +883,11 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
                       const uint32_t* d_anc_mask, void* stream, void* xq_q8_1,
                       const int32_t* d_dfs_ops) {
     (void) d_anc_mask;
-    if (T < 1 || T > kTreeMaxT) throw std::invalid_argument("gdn_tree_wy_norm: T out of range [1, 8]");
+    if (T < 1 || T > kTreeMaxT) throw std::invalid_argument("gdn_tree_wy_norm: T out of range [1, 16]");
     if (d_dfs_ops == nullptr) throw std::invalid_argument("gdn_tree_wy_norm: d_dfs_ops required");
     (void) d_parent;
 #if !defined(__HIPCC__)
-    // Raise SMEM carveout to 65% (~64 KiB on sm_120) so 4 CTAs x 9.2 KiB <= 64 KiB fit in 1 wave across 170 SMs.
+    // Raise SMEM carveout to 65% (~64 KiB on sm_120) so 4 CTAs x 13.0 KiB <= 64 KiB fit in 1 wave across 170 SMs.
     static std::atomic<bool> carve_done[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < 64 &&
@@ -914,7 +919,7 @@ void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float*
 
 void qsa_tree_append_ancestors(int32_t* sel, const int32_t* step_in, int32_t* step_attn,
                                const uint32_t* d_anc_mask, int T, int64_t cap, void* stream) {
-    if (T < 1 || T > kTreeMaxT) throw std::invalid_argument("qsa_tree_append_ancestors: T out of range [1, 8]");
+    if (T < 1 || T > kTreeMaxT) throw std::invalid_argument("qsa_tree_append_ancestors: T out of range [1, 16]");
     qsa_tree_append_ancestors_kernel<<<(unsigned) T, 32, 0, (cudaStream_t) stream>>>(
         sel, step_in, step_attn, d_anc_mask, cap);
     check("qsa_tree_append_ancestors");

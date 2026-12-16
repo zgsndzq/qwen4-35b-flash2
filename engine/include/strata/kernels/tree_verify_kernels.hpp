@@ -9,9 +9,12 @@
 
 namespace strata::kernels {
 
-constexpr int kTreeMaxT = 8;
+constexpr int kTreeMaxT = 16;
 
-/// Zero-retrain DFlash2 UBTree best-first selector (T <= 8, 0 extra transformer passes).
+/// Zero-retrain DFlash2 UBTree best-first selector (T <= 16, 0 extra transformer passes).
+/// `rows` is the tree size - 1 (up to kTreeMaxT - 1); `max_depth` (default rows) caps the
+/// candidate-row index, which is bounded by the drafter's candidate positions (kDrafts), so a
+/// T > kDrafts + 1 tree is a bushy best-first tree whose depth never exceeds max_depth.
 /// Writes fixed-capacity tree arrays of length (rows + 1) and optional flat drafts[0..rows-1]/probs[0..rows-1].
 /// Exact unigram log-partition tail-mass sink (MFD Lemma 1 / TreeFlash / Spancast):
 /// computes log_z_tail[row] = log(sum_{v not in top16} exp(logits[row, v])) so secondary-fork
@@ -24,14 +27,14 @@ void df2_select_tree(const float* hp, const float* unary, const int32_t* tok,
                      const int32_t* anchor_tok, int32_t* out_tok, int32_t* out_parent,
                      int32_t* out_depth, uint32_t* out_anc, float* out_reach,
                      int32_t* flat_tok, float* flat_prob, void* stream, bool cb_q4 = false,
-                     const float* log_z_tail = nullptr);
+                     const float* log_z_tail = nullptr, int max_depth = -1);
 
 /// Tree-aware GDN Conv1D (d_conv=4) + SiLU + per-128-dim Q/K L2-norm without mutating `hist`.
 void gdn_conv_l2_tree(const float* hist, const float* qkv, const float* w, float* h,
                       int C, int qk_heads, float eps, int T, const int32_t* d_parent, void* stream);
 
 /// Exact Bole/TreeWY nilpotent GDN tree verify + RMSNorm + gamma * sigmoid(z) (+ optional Q8_1 QFUSE).
-/// Reads S_init ONCE, never mutates `state`, exact for any tree topology with T in [1, 8].
+/// Reads S_init ONCE, never mutates `state`, exact for any tree topology with T in [1, 16].
 void gdn_tree_wy_norm(const float* state, const float* hbuf, int C, const float* gate,
                       const float* beta, const float* z, const float* gamma, float eps,
                       float* y, int h_k, int h_v, int T, const int32_t* d_parent,

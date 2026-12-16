@@ -842,19 +842,20 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         if (tree_mode_) {
             cudaStream_t tcs = tree_fork ? cs2_ : cs;
             float* d_lzt = nullptr;
+            const int KT = kernels::kTreeMaxT;   // the tree output arrays' stride inside out_tok_
             if (tree_sink_) {
-                d_lzt = reinterpret_cast<float*>(out_tok_ + 72);
+                d_lzt = reinterpret_cast<float*>(out_tok_ + 32 + 5 * KT);
                 df2_logits_tail_sink(logits_, (int) n_dvocab_, topval_, ndraft_, d_lzt, tcs,
                                      tree_fork ? fn_ : reinterpret_cast<float*>(topscratch_));
             }
             df2_select_tree(hsel_, topval_, toptok_,
                             reinterpret_cast<const uint16_t*>(blob_ + pred_t.off),
                             reinterpret_cast<const uint16_t*>(blob_ + succ_t.off),
-                            rank_, ndraft_, d_meta_ + 16,
-                            out_tok_ + 32, out_tok_ + 40, out_tok_ + 48,
-                            reinterpret_cast<uint32_t*>(out_tok_ + 56),
-                            reinterpret_cast<float*>(out_tok_ + 64),
-                            nullptr, nullptr, tcs, cb_q4, d_lzt);
+                            rank_, tree_rows_, d_meta_ + 16,
+                            out_tok_ + 32, out_tok_ + 32 + KT, out_tok_ + 32 + 2 * KT,
+                            reinterpret_cast<uint32_t*>(out_tok_ + 32 + 3 * KT),
+                            reinterpret_cast<float*>(out_tok_ + 32 + 4 * KT),
+                            nullptr, nullptr, tcs, cb_q4, d_lzt, std::min(ndraft_, tree_rows_));
             if (tree_fork) {
                 cudaEventRecord(ev_hs_[1], cs2_);
                 cudaStreamWaitEvent(cs, ev_hs_[1], 0);
@@ -938,6 +939,7 @@ bool Dflash2Drafter::clone_bind(const Dflash2Drafter& parent, std::string& err) 
     embed_ = parent.embed_; head_w_ = parent.head_w_; head_type_ = parent.head_type_; n_dvocab_ = parent.n_dvocab_;
     dvocab_ = parent.dvocab_; dhead_ = parent.dhead_; dhead_shared_ = true;
     ndraft_ = parent.ndraft_;
+    tree_rows_ = parent.tree_rows_;
     if (cudaMalloc((void**) &logits_, (size_t) kDrafts * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dflash2: the slot drafter's draft logits do not fit"; return false; }
     vram_ += (uint64_t) kDrafts * (uint64_t) n_dvocab_ * 4;
     bound_ = true;
@@ -1037,6 +1039,18 @@ void Dflash2Drafter::set_max_drafts(int n) {
         if (e) { cudaGraphExecDestroy(e); e = nullptr; }
     graph_taps_ = nullptr;
     ndraft_ = n;
+    tree_rows_ = n;   // keep the UBTree coupled to the candidate rows unless set_tree_rows overrides it
+}
+
+void Dflash2Drafter::set_tree_rows(int n) {
+    n = std::max(1, std::min(n, (int) strata::spec::TreePlan::kMaxT - 1));
+    if (n == tree_rows_) return;
+    const OnDevice on_device(device_);
+    cudaDeviceSynchronize();
+    for (auto& e : exec_tree_)
+        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+    graph_taps_ = nullptr;
+    tree_rows_ = n;
 }
 
 void Dflash2Drafter::set_tree_mode(bool on, bool tail_sink) {
@@ -1057,17 +1071,18 @@ void Dflash2Drafter::set_tree_mode(bool on, bool tail_sink) {
 void Dflash2Drafter::last_tree(strata::spec::TreePlan& plan) const {
     plan = {};
     if (!tree_mode_ || h_out_ == nullptr) return;
-    const int n_nodes = std::min(ndraft_ + 1, strata::spec::TreePlan::kMaxT);
+    const int KT = strata::kernels::kTreeMaxT;
+    const int n_nodes = std::min(tree_rows_ + 1, strata::spec::TreePlan::kMaxT);
     plan.T = n_nodes;
     const volatile int32_t* pi = h_out_;
     const volatile uint32_t* pu = reinterpret_cast<const volatile uint32_t*>(h_out_);
     const volatile float* pf = reinterpret_cast<const volatile float*>(h_out_);
     for (int u = 0; u < n_nodes; ++u) {
         plan.tok[u] = pi[32 + u];
-        plan.parent[u] = pi[40 + u];
-        plan.depth[u] = pi[48 + u];
-        plan.anc_mask[u] = pu[56 + u];
-        plan.reach[u] = pf[64 + u];
+        plan.parent[u] = pi[32 + KT + u];
+        plan.depth[u] = pi[32 + 2 * KT + u];
+        plan.anc_mask[u] = pu[32 + 3 * KT + u];
+        plan.reach[u] = pf[32 + 4 * KT + u];
     }
 }
 

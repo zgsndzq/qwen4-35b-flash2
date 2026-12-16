@@ -165,9 +165,15 @@ public:
     /// many rows only: the first `n` drafts and probabilities are bitwise the ones a full block makes (every row is its own column, the walk goes left to right);
     /// draft() returns token 0 with probability 0 for the rest.  Before prepare() / the first draft(); a later change drops the captured graphs.
     void set_max_drafts(int n);
-    /// Spec S2 (STRATA_UBTREE): enable zero-retrain compact T<=8 UBTree selection inside the draft graph.
+    /// Spec S2 (STRATA_UBTREE): enable zero-retrain compact T<=16 UBTree selection inside the draft graph.
     void set_tree_mode(bool on, bool tail_sink = true);
     bool tree_mode() const { return tree_mode_; }
+    /// The tree's node count - 1 (T-1) the UBTree selector fills when tree_mode() is on (1..TreePlan::kMaxT-1, default kDrafts).
+    /// Decoupled from set_max_drafts: the candidate rows stay at ndraft_ (the depth cap), so a tree_rows_ > ndraft_ tree is a
+    /// bushy best-first tree whose depth never exceeds ndraft_.  Before prepare() / the first draft(); a later change drops the
+    /// captured tree graphs.
+    void set_tree_rows(int n);
+    int tree_rows() const { return tree_rows_; }
     /// Populate `plan` from the most recent draft() / draft_finish() when tree_mode() is enabled.
     void last_tree(strata::spec::TreePlan& plan) const;
 
@@ -277,6 +283,7 @@ private:
     cudaGraphExec_t exec_tree_[kRows + 1] = {};
     const float* graph_taps_ = nullptr;
     int ndraft_ = kDrafts;
+    int tree_rows_ = kDrafts;        ///< the UBTree's node count - 1 (T-1) when tree_mode() is on (set_tree_rows)
     bool tree_mode_ = false;
     bool tree_sink_ = true;          ///< drafts a window can use (set_max_drafts)
     int64_t have_ctx_ = 0;

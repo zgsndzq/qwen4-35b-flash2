@@ -69,8 +69,7 @@ __device__ __forceinline__ void load8_q8(const QsaAttnPools& p, bool value, long
     const int8_t* c = reinterpret_cast<const int8_t*>(&raw);
 #if defined(STRATA_KV_FP8)
     if (qsa_pools_fp8(p)) {   // --kv fp8: E4M3 bytes in the int8 layout (kv_fp8.hpp); uniform per launch
-#pragma unroll
-        for (int j = 0; j < 8; ++j) out[j] = kv_fp8_to_f32((uint8_t) c[j]) * sc;
+        kv_fp8x8_to_f32x8_scaled(raw, sc, out);
         return;
     }
 #endif

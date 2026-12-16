@@ -29087,8 +29087,11 @@ int main(int argc, char** argv) {
                 ubtree_mode = ureq;
                 const bool use_sink = (ureq != 3);
                 if (ureq == 4) ver.set_tree_seq_gdn(true);
-                else df2.set_tree_mode(true, use_sink);
-                std::fprintf(stderr, "strata generate: STRATA_UBTREE=%d active (zero-retrain T<=8 UBTree + 0-ULP DFS GDN, sink=%d, r0_latch=%d)\n",
+                else {
+                    df2.set_tree_mode(true, use_sink);
+                    df2.set_tree_rows(strata::spec::TreePlan::kMaxT - 1);   // allow the bushy T=16 UBTree (depth stays at ndraft_)
+                }
+                std::fprintf(stderr, "strata generate: STRATA_UBTREE=%d active (zero-retrain T<=16 UBTree + 0-ULP DFS GDN, sink=%d, r0_latch=%d)\n",
                              ubtree_mode, use_sink ? 1 : 0, ureq == 2 ? 1 : 0);
             }
         }
@@ -29900,8 +29903,10 @@ int main(int argc, char** argv) {
                     use_tree_tokens = true;
                 }
             } else if (ubtree_mode > 0 && ubtree_mode != 4 && have_tree && t_cycle.empty() && !first_window && !from_sfx && chain_n == 0 && !gated_proposal && cur_tree.tok[0] == x) {
+                // The DFlash2 UBTree's width is independent of the MTP window (S_mtp): it may be a bushy
+                // T=16 tree whose depth is capped by the drafter's candidate rows, so cap it by kMaxT/room only.
                 const int tree_cap = strata::spec::ubtree_exact_qsa_cap(
-                    p, ubtree_qsa_cap, std::min<int>({strata::spec::TreePlan::kMaxT, S_mtp, room}));
+                    p, ubtree_qsa_cap, std::min<int>({strata::spec::TreePlan::kMaxT, room}));
                 if (tree_cap >= 2) {
                     const int T_tree = (o.draft_conf_set && o.draft_conf <= 0.0)
                         ? tree_cap

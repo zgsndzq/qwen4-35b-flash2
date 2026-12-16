@@ -16,6 +16,10 @@
 #include <cstdint>
 #include <cstring>
 
+#if defined(STRATA_KV_FP8) && defined(__CUDACC__) && !defined(__HIPCC__)
+#include <cuda_fp16.h>
+#endif
+
 #if defined(__HIPCC__)
 #define STRATA_KVF8_MEMCPY __builtin_memcpy   // clang HIP with the MSVC STL (Windows): std::memcpy is host-only inside a __host__ __device__ function
 #else
@@ -59,6 +63,37 @@ STRATA_KVF8_HD float kv_fp8_to_f32(uint8_t c) {
     }
     return (c & 0x80) ? -f : f;
 }
+
+#if defined(STRATA_KV_FP8) && defined(__CUDACC__) && !defined(__HIPCC__)
+/// E4M3x2 (low byte first) -> two floats.  sm_89+ converts the pair to f16x2 in one instruction; an E4M3 value is
+/// exactly representable in f16, so this is bit-identical to kv_fp8_to_f32 on both lanes (NaN codes decode to NaN
+/// instead of 480; they are never written).
+STRATA_KVF8_HD void kv_fp8x2_to_f32x2(uint16_t pair, float& a, float& b) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 890)
+    uint32_t h2;
+    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h2) : "h"(pair));
+    const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&h2));
+    a = f.x;
+    b = f.y;
+#else
+    a = kv_fp8_to_f32((uint8_t) (pair & 0xFFu));
+    b = kv_fp8_to_f32((uint8_t) (pair >> 8));
+#endif
+}
+
+/// 8 consecutive E4M3 bytes of one KV row (little-endian packed as uint2), scaled in FP32 into out[0..7].
+STRATA_KVF8_HD void kv_fp8x8_to_f32x8_scaled(const uint2& raw, float sc, float* out) {
+    float a, b;
+    kv_fp8x2_to_f32x2((uint16_t) (raw.x & 0xFFFFu), a, b);
+    out[0] = a * sc; out[1] = b * sc;
+    kv_fp8x2_to_f32x2((uint16_t) (raw.x >> 16), a, b);
+    out[2] = a * sc; out[3] = b * sc;
+    kv_fp8x2_to_f32x2((uint16_t) (raw.y & 0xFFFFu), a, b);
+    out[4] = a * sc; out[5] = b * sc;
+    kv_fp8x2_to_f32x2((uint16_t) (raw.y >> 16), a, b);
+    out[6] = a * sc; out[7] = b * sc;
+}
+#endif
 
 /// float -> E4M3 byte, round to nearest even, saturating at +-448 (NaN -> 0).
 STRATA_KVF8_HD uint8_t kv_fp8_from_f32(float x) {

@@ -112,10 +112,13 @@ __device__ __forceinline__ uint4 fp8_piece_h8(const int8_t* codes, const uint16_
     const uint2 raw = __ldg(reinterpret_cast<const uint2*>(codes + r * HD) + pc);
     const float sc = __half2float(__ushort_as_half(__ldg(scale + r * (HD / KV_Q8_GROUP) + (pc * 8) / KV_Q8_GROUP)));
     const uint8_t* c = reinterpret_cast<const uint8_t*>(&raw);
+    (void) c;
     uint4 o;
     __half2* h = reinterpret_cast<__half2*>(&o);
+    float f[8];
+    kv_fp8x8_to_f32x8_scaled(raw, sc, f);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) h[j] = __floats2half2_rn(kv_fp8_to_f32(c[2 * j]) * sc, kv_fp8_to_f32(c[2 * j + 1]) * sc);
+    for (int j = 0; j < 4; ++j) h[j] = __floats2half2_rn(f[2 * j], f[2 * j + 1]);
     return o;
 }
 
