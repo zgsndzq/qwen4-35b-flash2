@@ -6,7 +6,7 @@
   "display_name": "Qwen4 IQ3_XXS Alesha: 512K / fp16 KV 4096 / WIN16 / 24-gram copy-drafter",
   "drafting": "dflash2",
   "vram_elastic": false,
-  "tokenizer": "alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
+  "tokenizer": "packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/src/logs/strata-alesha-v2.log",
   "reasoning_effort": "low",
   "reasoning_budget_tokens": 4096,
@@ -36,9 +36,9 @@
   ],
   "args": [
     "--pack",
-    "alesha-pack/packs/qwen4-gsq-iq3xxs",
+    "packs/qwen4-gsq-iq3xxs",
     "--native",
-    "alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf",
     "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
     "--ple-io",
@@ -52,7 +52,7 @@
     "--vram-reserve-mib",
     "900",
     "--expert-profile",
-    "dflash2/expert-profile-40x256.bin",
+    "expert-profile-40x256.bin",
     "--expert-cache",
     "6000",
     "--expert-cache-per-layer",
@@ -80,8 +80,8 @@
   "slot_save_path": "E:/qwen4/models/sessions-alesha",
   "vision": {
     "exe": "bin/strata-vision.exe",
-    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
-    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "mmproj": "E:\\qwen4\\models\\Qwen4-35B-A3B\\mmproj-BF16.gguf",
+    "model": "E:\\qwen4\\models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "gpu": false,
     "max_tokens": 300,
     "threads": 6
@@ -91,5 +91,5 @@
     "family": "qwen4",
     "tap": "block-input"
   },
-  "model_root": "E:\\qwen4\\models"
+  "model_root": "E:\\qwen4\\models\\Qwen4-35B-A3B"
 }

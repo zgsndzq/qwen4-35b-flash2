@@ -330,6 +330,7 @@ from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # no
 from serve import appendlog  # noqa: E402
 from serve.hy4_flash_pictures import Hy4FlashPictures
 from serve import runconfig  # noqa: E402
+from strata_control.config import Config  # noqa: E402   # the run config's key:value tree -> the flat argv the engine takes
 from serve import expert_heat  # noqa: E402
 from serve import commit_limit  # noqa: E402
 from serve import oomd_pacer  # noqa: E402
@@ -400,6 +401,12 @@ def log_file_path(path: str) -> str:
     fallback = Path(tempfile.gettempdir()) / p.name
     print(f"[strata] the log folder {p.parent} is not there; writing {fallback} instead", flush=True)
     return str(fallback)
+
+
+def default_log_path(cfg: dict) -> str:
+    """A run config needs no "log": derive it from model_name (src/logs/strata-<name>.log)."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(cfg.get("model_name") or "model"))[:64]
+    return str(ROOT.parent / "logs" / f"strata-{name}.log")
 
 
 # How long close() gives the engine at each step of ending it (seconds). Module values so that a test can shorten them.
@@ -10022,7 +10029,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.shutdown_timeout is not None and not 0 <= a.shutdown_timeout <= 300:
         ap.error("--shutdown-timeout must be in 0..300 seconds")
     config_bytes = Path(a.config).read_bytes() if a.config else b""
-    cfg = parse_config_text(config_bytes.decode("utf-8-sig"), a.config) if a.config else {}   # Notepad adds a BOM
+    cfg = Config.from_text(config_bytes.decode("utf-8-sig"), a.config) if a.config else {}   # key:value tree -> flat argv (Config)
     split_joined_args(cfg)
     from strata_control import retired
     _ds = retired.config_reason(cfg) if a.config else None
@@ -10150,8 +10157,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if not cfg:
             ap.error("--engine strata needs --config")
         cfg = apply_vision_defaults(with_component_engine(cfg))
-        if cfg.get("log"):
-            cfg["log"] = log_file_path(cfg["log"])      # one place: the Monitor, the narrator and the engine all read this one
+        cfg["log"] = log_file_path(cfg.get("log") or default_log_path(cfg))   # one place: the Monitor, the narrator and the engine all read this one
         vision = None
         # The engine's own environment. It carries the offline policy too: an engine that fetched a
         # missing shard or a plugin would break the promise the flag makes.

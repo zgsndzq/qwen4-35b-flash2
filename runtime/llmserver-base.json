@@ -7,7 +7,7 @@
   "drafting": "off",
   "mtp": false,
   "vram_elastic": false,
-  "tokenizer": "alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
+  "tokenizer": "packs/qwen4-gsq-iq3xxs/tokenizer",
   "log": "E:/qwen4/src/logs/strata-alesha-base.log",
   "reasoning_effort": "low",
   "reasoning_budget_tokens": 4096,
@@ -29,9 +29,9 @@
   "user_args": [],
   "args": [
     "--pack",
-    "alesha-pack/packs/qwen4-gsq-iq3xxs",
+    "packs/qwen4-gsq-iq3xxs",
     "--native",
-    "alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf",
     "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
     "--max-context",
@@ -43,9 +43,9 @@
     "--conversation-cache-mib",
     "0",
     "--expert-profile",
-    "dflash2/expert-profile-40x256.bin",
+    "expert-profile-40x256.bin",
     "--mmap-experts"
   ],
   "slot_save_path": "E:/qwen4/models/sessions-alesha-base",
-  "model_root": "E:\\qwen4\\models"
+  "model_root": "E:\\qwen4\\models\\Qwen4-35B-A3B"
 }

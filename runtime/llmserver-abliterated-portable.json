@@ -1,13 +1,13 @@
 {
   "exe": "bin/strata.exe",
-  "cwd": ".",
+  "cwd": "E:\\qwen4\\src",
   "port": 18080,
   "model_name": "qwen4-35b-a3b-abliterated-iq3xxs",
   "display_name": "Qwen4-35B-A3B abliterated IQ3_XXS: 262K / fp16 KV / WIN16 / copy-drafter",
   "drafting": "dflash2",
   "vram_elastic": false,
-  "tokenizer": "packs/qwen4-abliterated-gsq-iq3xxs/tokenizer",
-  "log": "logs/strata-abliterated.log",
+  "tokenizer": "packs/qwen4-gsq-iq3xxs/tokenizer",
+  "log": "E:/qwen4/src/logs/strata-abliterated.log",
   "reasoning_effort": "low",
   "sampling": {
     "temperature": 1.0,
@@ -17,7 +17,8 @@
     "presence_penalty": 0.0
   },
   "lib_dirs": [
-    "bin"
+    "E:\\qwen4\\src\\bin",
+    "F:/super/tools/cuda/bin"
   ],
   "env": {
     "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
@@ -34,7 +35,7 @@
   ],
   "args": [
     "--pack",
-    "packs/qwen4-abliterated-gsq-iq3xxs",
+    "packs/qwen4-gsq-iq3xxs",
     "--native",
     "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf",
     "--ple-gguf",
@@ -50,7 +51,7 @@
     "--vram-reserve-mib",
     "900",
     "--expert-profile",
-    "dflash2/expert-profile-40x256.bin",
+    "expert-profile-40x256.bin",
     "--expert-cache",
     "6000",
     "--expert-cache-per-layer",
@@ -75,11 +76,11 @@
     "6",
     "--vision"
   ],
-  "slot_save_path": "sessions",
+  "slot_save_path": "E:/qwen4/models/sessions-abliterated",
   "vision": {
-    "exe": "bin/strata-vision.exe",
-    "mmproj": "mmproj-BF16.gguf",
-    "model": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf",
+    "exe": "E:\\qwen4\\src\\bin\\strata-vision.exe",
+    "mmproj": "E:\\qwen4\\models\\Qwen4-35B-A3B\\mmproj-BF16.gguf",
+    "model": "E:\\qwen4\\models\\Qwen4-35B-A3B\\Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-trunk40.gguf",
     "gpu": false,
     "max_tokens": 300,
     "threads": 6
@@ -89,5 +90,5 @@
     "family": "qwen4",
     "tap": "block-input"
   },
-  "model_root": "models/qwen4"
+  "model_root": "E:\\qwen4\\models\\Qwen4-35B-A3B"
 }
