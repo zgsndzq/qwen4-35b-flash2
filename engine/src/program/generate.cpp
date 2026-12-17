@@ -15579,6 +15579,18 @@ int main(int argc, char** argv) {
                                  df2.device(), sp_plan.forwarded_taps, sp_plan.total_taps,
                                  (double) sp_plan.forwarded_bytes_per_row / 1024.0);
                 }
+                // STRATA_UBTREE (serve path): the CLI's gate lives in the spec_loop block below, which --serve never
+                // enters. Turn the tree drafter on HERE, at serve init, with a plain feature gate - no ple/greedy
+                // preconditions - so the T<=16 tree kernels compiled by P1 actually run in the serve loop.
+                {
+                    const char* ue = std::getenv("STRATA_UBTREE");
+                    const int ureq = (ue != nullptr && ue[0] != '\0') ? std::atoi(ue) : 0;
+                    if (ureq > 0 && !multi_gpu) {
+                        df2.set_tree_mode(true, ureq != 3);
+                        df2.set_tree_rows(strata::spec::TreePlan::kMaxT - 1);
+                        std::fprintf(stderr, "strata serve: STRATA_UBTREE=%d active: DFlash2 T<=16 tree mode on (serve init gate)\n", ureq);
+                    }
+                }
                 std::fprintf(stderr, "strata serve: DFlash2 drafter on (%s, graphs captured in %.0f ms); windows up to %d tokens; %s%s\n",
                              o.draft_model.c_str(), df2.ms_capture, o.spec, df2_solo ? "no MTP layer is loaded (--draft-fallback none)" : "the MTP layer stays as the fallback",
                              df2_chain ? (std::string("; layer split: the drafter is on CUDA") + std::to_string(df2.device()) + " (" + (df2_on_last ? "last" : "first") +
@@ -25920,6 +25932,56 @@ int main(int argc, char** argv) {
             const size_t WS = (size_t) std::max(S, merge_T);
             std::vector<int32_t> drafts(DS, 0), window(WS), outv(WS);
             std::vector<float> dprob(DS, 0.0f);
+            // STRATA_UBTREE serve path: the T<=16 tree the DFlash2 graph built; read after each draft, verified with
+            // ver.run_tree instead of the linear ver.run. Kept local to this serve request (the CLI's copy lives in
+            // the generate loop). Fixed cost constants here - the CLI's learned ub_* cost model is not threaded in.
+            strata::spec::TreePlan serve_tree{};
+            int32_t serve_tree_path[strata::spec::TreePlan::kMaxT] = {};
+            std::vector<int32_t> serve_lin_win;
+            int serve_lin_T = 0;
+            bool serve_have_tree = false;
+            bool serve_round_tree = false;
+            const bool ubtree_serve = df2.tree_mode() && !multi_gpu;
+            const int64_t ubtree_qsa_cap_s = g.idx_top_k > 0 ? ((int64_t) g.idx_top_k + (int64_t) g.idx_block - 1) : 0;
+            // STRATA_UBTREE serve tuning (read once; env is stable for the run). Default (nothing set) is the
+            // original behavior exactly: fixed session_rate 0.70, max_thresh 0.44, no trace.
+            //   STRATA_UBTREE_T=<n>     force tree width n (2..kMaxT), bypassing the cost model
+            //   STRATA_UBTREE_RATE=<f>  force session_rate; "auto" = the adaptive measured rate of this request
+            //   STRATA_UBTREE_MAXT=<f>  override max_thresh in best_prefix_for_cost (lower = wider tree)
+            //   STRATA_UBTREE_TRACE=<p> per-round log: cost-T used-T cap treeT a round_ms rate reach[16]
+            static const double   s_ub_rate      = [] { const char* e = std::getenv("STRATA_UBTREE_RATE");
+                                                        return e ? (std::strcmp(e, "auto") == 0 ? 1e9 : std::atof(e)) : -1.0; }();
+            static const bool     s_ub_rate_auto = [] { const char* e = std::getenv("STRATA_UBTREE_RATE");
+                                                        return e != nullptr && std::strcmp(e, "auto") == 0; }();
+            static const double   s_ub_maxt      = [] { const char* e = std::getenv("STRATA_UBTREE_MAXT");
+                                                        return e ? std::atof(e) : -1.0; }();
+            static const int      s_ub_force_t   = [] { const char* e = std::getenv("STRATA_UBTREE_T");
+                                                        return e ? std::max(0, std::atoi(e)) : 0; }();
+            // STRATA_UBTREE_QSA_EXACT=1 (default): the tree only runs inside the QSA exact-attention regime
+            // (p + cap <= idx_top_k + idx_block - 1); beyond it the sparse top-k eviction makes tree rows drift
+            // from linear decode (garbled output).  =0: disable that gate (tree at every position, test only).
+            static const bool     s_ub_qsa_exact = [] { const char* e = std::getenv("STRATA_UBTREE_QSA_EXACT");
+                                                        return !(e != nullptr && e[0] == '0'); }();
+            // Tree verify is exact up to the narrow window width (8): wider verifies (T>8) came back garbled on the
+            // Qwen4 hybrid (T=12 measured garbage, T<=8 clean).  Cap the tree width here; STRATA_UBTREE_MAXW overrides.
+            static const int      s_ub_max_w     = [] { const char* e = std::getenv("STRATA_UBTREE_MAXW");
+                                                        return e ? std::max(2, std::min(strata::kernels::kVerifyLongT, std::atoi(e)))
+                                                                 : strata::kernels::kVerifyNarrowT; }();
+            static std::FILE* const s_ub_trace   = [] { const char* e = std::getenv("STRATA_UBTREE_TRACE");
+                                                        return e != nullptr && e[0] != '\0' ? std::fopen(e, "a") : nullptr; }();
+            // STRATA_SPINE (GOOSE anisotropic spine tree, off by default): fuse a SHORT ngram copy into the
+            // fresh DFlash2 tree as a deep high-acceptance spine + DFlash2 branch extension, verified in one
+            // pass.  Long ngram matches stay on the plain linear-16 path (zero regression); only short matches
+            // (<= STRATA_SPINE_SFX) are fused, where the branches extend the copy past where it runs out.
+            static const bool   s_spine_on     = [] { const char* e = std::getenv("STRATA_SPINE");
+                                                      return e != nullptr && e[0] != '0' && e[0] != '\0'; }();
+            static const int    s_spine_max_sfx = [] { const char* e = std::getenv("STRATA_SPINE_SFX");
+                                                       return e ? std::max(1, std::atoi(e)) : 8; }();
+            double serve_ub_rate = 0.30;   // adaptive measured rate (tok/ms), clamped [0.05, 1.10]
+            double serve_ub_warm_tok = 0.0, serve_ub_warm_ms = 0.0;
+            int    serve_ub_warm_n = 0;
+            int    serve_round_Tcost = 0, serve_round_cap = 0;   // this round's cost-model width / cap (trace)
+            double serve_round_rate = 0.70;                      // the ub_rate actually used this round (trace)
             std::array<float, 8> dwin_s{};   // the probabilities the current window was chosen from (STRATA_SPEC_COST)
             // STRATA_SPEC_TRACE=<file> in serve (bench only, off by default): per round "R p T a sfx ms k match | probs | drafts | lookup draft | committed tokens"
             static std::FILE* const df2_trace = [] { const char* tf = std::getenv("STRATA_SPEC_TRACE"); return tf != nullptr && tf[0] != '\0' ? std::fopen(tf, "a") : nullptr; }();
@@ -27172,6 +27234,94 @@ int main(int argc, char** argv) {
                                          : from_sfx ? sbuf[(size_t) i - 1]
                                                     : drafts[(size_t) i - 1];
                 for (int i = 0; i < chain_n; ++i) window[(size_t) (T_mtp + i)] = cbuf[(size_t) i];
+                // STRATA_UBTREE serve: read the tree the DFlash2 graph just built and pick the verified width. Same
+                // guard as the CLI tree path - no tree on the first/merged/gated/suffix/chain/layer-split windows.
+                serve_round_tree = false;
+                if (ubtree_serve && req_df2 && !dfr_lookup && !first_window && !merged && !gated_proposal &&
+                    !from_sfx && chain_n == 0) {   // (no T >= 2 gate: draft-conf prunes T to 1 on ~40% of rounds for the LINEAR
+                                                   //  path only; the tree's width comes from the cost model over the full tree)
+                    df2.last_tree(serve_tree);
+                    // (anchor guard, as the CLI tree path's cur_tree.tok[0] == x: a tree drafted for another anchor
+                    //  would verify the wrong prefix and corrupt the committed tokens)
+                    serve_have_tree = serve_tree.T >= 2 && serve_tree.tok[0] == window[0];
+                    if (serve_tree.T >= 2 && serve_tree.tok[0] != window[0]) {
+                        static int stale_logged = 0;
+                        if (stale_logged++ < 5)
+                            std::fprintf(stderr, "strata serve: UBTREE stale tree skipped at p=%lld (root %d != x %d)\n",
+                                         (long long) p, (int) serve_tree.tok[0], (int) window[0]);
+                    }
+                    if (serve_have_tree) {
+                        // tree only inside the QSA exact regime (p + cap <= idx_top_k + idx_block - 1): beyond it the
+                        // sparse attention does not retain all cells, tree rows drift from linear decode -> garbled
+                        // output / lower acceptance.  Beyond the cap the exact linear window path takes over.
+                        // STRATA_UBTREE_QSA_EXACT=0 turns the gate off (tree at every position; test only).
+                        const int tree_max = std::min<int>({strata::spec::TreePlan::kMaxT, s_ub_max_w, (int) WS});
+                        const int cap = s_ub_qsa_exact
+                            ? strata::spec::ubtree_exact_qsa_cap(p, ubtree_qsa_cap_s, tree_max) : tree_max;
+                        serve_round_cap = cap;
+                        // session rate: STRATA_UBTREE_RATE forces a fixed value; "auto" uses the adaptive measured
+                        // rate of this request (warm once 3+ tree rounds are in); unset keeps the original 0.70.
+                        double ub_rate;
+                        if (s_ub_rate >= 0.0 && s_ub_rate < 1e9) ub_rate = s_ub_rate;
+                        else if (s_ub_rate_auto) ub_rate = (serve_ub_warm_n >= 3) ? serve_ub_rate : 0.30;
+                        else ub_rate = 0.70;
+                        const double ub_maxt = (s_ub_maxt >= 0.0) ? s_ub_maxt : 0.44;
+                        const int T_cost = (o.draft_conf_set && o.draft_conf <= 0.0)
+                            ? std::min(cap, serve_tree.T)
+                            : serve_tree.best_prefix_for_cost(cap, 4.28, 0.378, ub_rate, ub_maxt, 0.323);
+                        serve_round_Tcost = T_cost;
+                        serve_round_rate = ub_rate;
+                        const int T_tree = (s_ub_force_t >= 2) ? std::min(s_ub_force_t, std::min(cap, serve_tree.T))
+                                                               : T_cost;
+                        if (T_tree >= 2 && T_tree <= (int) WS) {
+                            serve_lin_T = T;
+                            serve_lin_win.assign(window.begin(), window.begin() + T);
+                            T = T_tree;
+                            T_mtp = T;
+                            for (int i = 0; i < T; ++i) window[(size_t) i] = serve_tree.tok[i];
+                            serve_round_tree = true;
+                        }
+                    }
+                }
+                // STRATA_SPINE (GOOSE): fuse a SHORT ngram copy into the fresh DFlash2 tree - a deep high-acceptance
+                // spine (the copy) with a DFlash2 branch extension that carries the decode past where the copy ends.
+                // Long copies stay on the plain linear path (serve_round_tree left false), so this is up-or-neutral.
+                if (!serve_round_tree && s_spine_on && ubtree_serve && req_df2 && !dfr_lookup && !first_window &&
+                    !merged && !gated_proposal && chain_n == 0 && from_sfx && sfx_pad == 0 && sfx_match > 0 && T >= 2) {
+                    const int sfx_k_here = T - 1;   // the ngram continuation in the window = the spine
+                    if (sfx_k_here >= 1 && sfx_k_here <= s_spine_max_sfx) {
+                        df2.last_tree(serve_tree);
+                        if (serve_tree.T >= 2 && serve_tree.tok[0] == window[0]) {
+                            const int tree_max = std::min<int>({strata::spec::TreePlan::kMaxT, s_ub_max_w, (int) WS});
+                            const int cap = s_ub_qsa_exact
+                                ? strata::spec::ubtree_exact_qsa_cap(p, ubtree_qsa_cap_s, tree_max) : tree_max;
+                            if (cap >= 3) {
+                                strata::spec::TreePlan fused = strata::spec::build_aniso_tree(
+                                    window[0], window.data() + 1, sfx_k_here, serve_tree, cap);
+                                // take it only if DFlash2 actually added a branch (a bare spine == the linear path):
+                                if (fused.T >= 3 && fused.T > sfx_k_here + 1) {
+                                    {
+                                        static int spine_logged = 0;
+                                        if (spine_logged++ < 5)
+                                            std::fprintf(stderr, "strata serve: SPINE fused T=%d (copy %d + branch %d) at p=%lld\n",
+                                                         fused.T, sfx_k_here, fused.T - sfx_k_here - 1, (long long) p);
+                                    }
+                                    serve_tree = fused;
+                                    serve_have_tree = true;
+                                    serve_round_cap = cap;
+                                    serve_round_Tcost = fused.T;
+                                    serve_round_rate = 0.0;
+                                    serve_lin_T = T;
+                                    serve_lin_win.assign(window.begin(), window.begin() + T);
+                                    T = fused.T;
+                                    T_mtp = T;
+                                    for (int i = 0; i < T; ++i) window[(size_t) i] = serve_tree.tok[i];
+                                    serve_round_tree = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!keep_sync()) { std::printf("ERR %s\n", err.c_str()); return 1; }
                 drive.d.layers = 0;
                 drive.d.experts = 0;
@@ -27358,7 +27508,19 @@ int main(int argc, char** argv) {
                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
                 if (ss.shared_kv && ss.shared_kv->arena && shared_kv_min_free_pages() < (int64_t) T)
                     (void) evict_idle_shared_kv((int64_t) T, -1, admit_slot, /*ignore_in_main=*/false, /*allow_evict_main=*/false);
-                bool run_ok = ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
+                bool run_ok = serve_round_tree
+                    ? ver.run_tree(T, serve_tree, p, decode_pool_fn, win_pool_user, outv.data(), err)
+                    : ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
+                if (serve_round_tree && !run_ok) {   // tree verify unsupported here (e.g. PLE weights): fall back to linear this round
+                    serve_round_tree = false;
+                    err.clear();
+                    drive.d.layers = 0; drive.d.experts = 0; drive.d.failed = false;
+                    if (serve_lin_T > 0) {
+                        T = serve_lin_T;
+                        for (int i = 0; i < (int) serve_lin_win.size(); ++i) window[(size_t) i] = serve_lin_win[(size_t) i];
+                    }
+                    run_ok = ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
+                }
                 while (!run_ok && !drive.d.failed && req_df2 && T > 1 && !first_window && !merged && !gated_proposal &&
                        err.find("out of memory") != std::string::npos) {
                     --T;
@@ -27432,7 +27594,15 @@ int main(int argc, char** argv) {
                     }
                 }
                 int a = merged ? T - 1 : 0;   // a merged window commits every row, as the prompt windows do
-                while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
+                if (serve_round_tree) {
+                    int32_t tree_emitted[strata::spec::TreePlan::kMaxT] = {};
+                    a = strata::spec::walk_tree_greedy(serve_tree, T, outv.data(), serve_tree_path, tree_emitted);
+                    for (int i = 0; i <= a && i < (int) outv.size(); ++i) outv[(size_t) i] = tree_emitted[i];
+                    // the accepted tokens are the path's nodes: window[0..a] feeds consumed[] / note_rows / trace
+                    for (int i = 0; i <= a; ++i) window[(size_t) i] = serve_tree.tok[serve_tree_path[i]];
+                } else {
+                    while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
+                }
                 if (fol != nullptr && fol_lp != nullptr) {   // rows 0..a have valid logits (their inputs are the accepted tokens)
                     std::vector<int32_t> fol_tg((size_t) a + 1, -1);
                     for (int i = 0; i <= a; ++i) {
@@ -27468,11 +27638,37 @@ int main(int argc, char** argv) {
                     auto usnap = snapshot_usage();
                     adapt_thr = std::thread([&, u = std::move(usnap)] { strata::platform::name_this_thread("strata-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(u); });
                 }
-                if (!ver.commit(a + 1, err)) {
+                const bool com_ok = serve_round_tree ? ver.commit_tree(serve_tree_path, a + 1, err) : ver.commit(a + 1, err);
+                if (!com_ok) {
                     exit_if_gpu_fatal(err);
                     if (adapt_thr.joinable()) adapt_thr.join();
                     std::printf("ERR %s\n", err.c_str());
                     return 1;
+                }
+                // STRATA_UBTREE serve: track the adaptive session rate from this round and log the tree round.
+                if (ubtree_serve && serve_round_tree && !first_window) {
+                    const double ub_round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
+                    // (this card's tree rounds run ~25-40 ms, not the CLI reference's ~10 ms: the filter must admit them
+                    //  or the adaptive rate never warms and the width stays at the cold default)
+                    if (ub_round_ms > 1.0 && ub_round_ms < 60.0) {
+                        if (serve_ub_warm_n < 8) {
+                            serve_ub_warm_tok += (double) (a + 1);
+                            serve_ub_warm_ms += ub_round_ms;
+                            ++serve_ub_warm_n;
+                            serve_ub_rate = std::clamp(serve_ub_warm_tok / serve_ub_warm_ms, 0.05, 1.10);
+                        } else {
+                            serve_ub_rate = 0.85 * serve_ub_rate + 0.15 * ((double) (a + 1) / ub_round_ms);
+                            serve_ub_rate = std::clamp(serve_ub_rate, 0.05, 1.10);
+                        }
+                    }
+                    if (s_ub_trace != nullptr) {
+                        std::fprintf(s_ub_trace, "R %lld cost=%d used=%d cap=%d tt=%d a=%d %.2fms rate=%.4f |",
+                                     (long long) p, serve_round_Tcost, T, serve_round_cap, serve_tree.T, a,
+                                     ub_round_ms, serve_round_rate);
+                        for (int i = 0; i < serve_tree.T && i < strata::spec::TreePlan::kMaxT; ++i)
+                            std::fprintf(s_ub_trace, " %.4f", (double) serve_tree.reach[i]);
+                        std::fprintf(s_ub_trace, "\n");
+                    }
                 }
                 if (nonfinite_hit(ver, first_window ? "first decode" : "decode")) {   // #879: none of its tokens goes out
                     if (adapt_thr.joinable()) adapt_thr.join();
@@ -27548,7 +27744,7 @@ int main(int argc, char** argv) {
 #endif
                 const GatedDraftLimit draft_limit(mtp, gated_proposal, S_mtp, p + a + 1, o.max_context);
                 const bool drafted = !draft_on || eos || produced_n >= cap_now() ||
-                                     (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) req_spec_min_p,
+                                     (req_df2 ? ((!merged && !s_spine_on && defer_df2(a)) || draft_df2(a)) : mtp.draft_long(T, outv.data(), p, a, drafts.data(), err, dprob.data(), (float) req_spec_min_p,
                                                                                nullptr, gated_proposal ? &generation : nullptr));
                 {
                     const Clock::time_point tw3 = Clock::now();

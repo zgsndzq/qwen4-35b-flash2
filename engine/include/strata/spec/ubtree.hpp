@@ -168,6 +168,62 @@ inline TreePlan select_ubtree_host(int rows, int32_t anchor_tok, const int32_t* 
     return plan;
 }
 
+/// Anisotropic spine tree (GOOSE, COLM 2026): fuse two draft sources of very different acceptance rate
+/// into ONE rooted tree verified in a single pass, instead of running them as per-round alternates.
+///
+/// `spine[0..spine_len)` are the RELIABLE continuation tokens (the ngram / context-copy match): they form a
+/// deep linear chain from the root, because the copy is high-acceptance and cheap to verify.  `branch_src`
+/// (a DFlash2 TreePlan whose nodes are in non-increasing reach order) supplies the LOWER-acceptance branching
+/// candidates; each is re-attached under the best node already placed one level shallower, so the tree stays
+/// connected and the branches EXTEND the spine past where the copy runs out (deep branches, not leaves).
+///
+/// Verification is lossless by construction: every node is judged against its own tree ancestors (tree
+/// attention), and the target still owns the commit - a mis-conditioned branch is simply rejected, never
+/// harmful.  Total size is capped at `budget` (<= kMaxT).  Returns a valid TreePlan (parent[u] < u,
+/// consistent depth / anc_mask); T is 1 (root only, no fuse worth doing) when `spine_len < 1`.
+inline TreePlan build_aniso_tree(int32_t anchor, const int32_t* spine, int spine_len,
+                                 const TreePlan& branch_src, int budget) {
+    TreePlan p{};
+    budget = std::clamp(budget, 2, TreePlan::kMaxT);
+    p.tok[0] = anchor; p.parent[0] = -1; p.depth[0] = 0; p.anc_mask[0] = 0u; p.reach[0] = 1.0f;
+    const int K = TreePlan::kMaxT;
+    int32_t best_at[K];                       // best (highest-reach) node index placed at each source depth
+    for (int d = 0; d < K; ++d) best_at[d] = -1;
+    best_at[0] = 0;
+    int next = 1;
+    const int spine_n = std::min(spine_len, budget - 1);
+    for (int i = 1; i <= spine_n; ++i) {      // the deep, reliable ngram spine
+        p.tok[next] = spine[i - 1];
+        p.parent[next] = next - 1;
+        p.depth[next] = i;
+        p.anc_mask[next] = p.anc_mask[next - 1] | (1u << (next - 1));
+        p.reach[next] = p.reach[next - 1] * 0.85f;   // high-acceptance copy; only re-priced if the caller re-scores
+        best_at[i] = next;
+        ++next;
+    }
+    // graft the branch source best-first: nodes in reach order attach under the best node one level shallower,
+    // so a branch that the target accepts keeps extending down its own DFlash2 subtree rather than floating.
+    for (int v = 1; v < branch_src.T && next < budget; ++v) {
+        const int d = std::clamp(branch_src.depth[v], 1, K - 1);
+        const int par = best_at[d - 1];
+        if (par < 0) continue;                                 // nothing one level shallower: would dangle
+        const int32_t tok = branch_src.tok[v];
+        bool dup = false;                                      // never two same-token children under one parent
+        for (int c = 1; c < next; ++c)
+            if (p.parent[c] == par && p.tok[c] == tok) { dup = true; break; }
+        if (dup) continue;
+        p.tok[next] = tok;
+        p.parent[next] = par;
+        p.depth[next] = d;
+        p.anc_mask[next] = p.anc_mask[par] | (1u << par);
+        p.reach[next] = p.reach[par] * branch_src.reach[v];
+        if (best_at[d] < 0) best_at[d] = next;                  // first (highest-reach) node at this depth
+        ++next;
+    }
+    p.T = next;
+    return p;
+}
+
 /// Walk the verified greedy target argmax tokens `ver_out[0..T-1]` down the tree starting from root 0.
 /// Writes the accepted node indices `path_out[0..a]` (`path_out[0] == 0`, strictly increasing) and
 /// emitted target tokens `emitted_out[0..a]` (`emitted_out[k] = ver_out[path_out[k]]`).
@@ -224,14 +280,14 @@ inline int ubtree_exact_qsa_cap(int64_t pos0, int64_t qsa_cap, int max_cap) {
 inline int pack_tree_dfs_ops(const int32_t* parent, int T, int32_t* ops_out) {
     const int n = std::clamp(T, 1, TreePlan::kMaxT);
     uint8_t sz[TreePlan::kMaxT] = {};
-    uint8_t cmask[TreePlan::kMaxT] = {};
+    uint16_t cmask[TreePlan::kMaxT] = {};
     bool linear = (parent[0] == -1);
     for (int u = 0; u < n; ++u) sz[u] = 1u;
     for (int u = n - 1; u >= 1; --u) {
         const int p = std::clamp((int) parent[u], 0, u - 1);
         if (p != u - 1) linear = false;
         sz[p] = (uint8_t) (sz[p] + sz[u]);
-        cmask[p] = (uint8_t) (cmask[p] | (1u << u));
+        cmask[p] = (uint16_t) (cmask[p] | (1u << u));
     }
     int dfs_u[TreePlan::kMaxT];
     int dfs_r[TreePlan::kMaxT];
