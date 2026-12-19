@@ -1,0 +1,16 @@
+{
+ "model": "gpt2",
+ "pre": "inkling2",
+ "vocab_size": 202048,
+ "n_merges": 439802,
+ "special_ids": {
+  "tokenizer.ggml.bos_token_id": 200000,
+  "tokenizer.ggml.eos_token_id": 200001,
+  "tokenizer.ggml.padding_token_id": 200018,
+  "tokenizer.ggml.eot_token_id": 200008
+ },
+ "add_bos_token": false,
+ "ignore_merges": true,
+ "pre_pattern": "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+ "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer"
+}
