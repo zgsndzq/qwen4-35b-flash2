@@ -94,7 +94,7 @@ SLOT_RUN_MIN = 1                                       # the engine's minimum: g
 KV_RESIDENT_MIN = 4096                                 # qsa_kv_resident_min(): a smaller --kv-resident is raised to this (was 20480; 4096 and 8192 gave the same tokens, RESULTS-DF2MEM.md section 18)
 KV_RESIDENT_STEPS = (20480, 8192, 4096)                # the windows a short start walks down, mildest first (a session at 128K: 0.58 / 0.44 / 0.39 GiB)
 STREAM_EXTRA_BYTES = 1400                              # per cell of context a streamed session still keeps in VRAM (rope table, indexer rows, page table); measured: the CUDA engine's slot session at 128K with 32768 resident is 0.73 GiB (RESULTS-DF2MEM.md section 17), the 32K session 0.56 GiB
-SLOTS_MAX = 8                                    # the engine's batch window (serve/server.py PARALLEL_MAX)
+SLOTS_MAX = 16                                   # the engine's batch window rows (kVerifyMaxT; serve/server_parts/engines.py PARALLEL_MAX)
 
 
 def base_mib(model: str) -> int:

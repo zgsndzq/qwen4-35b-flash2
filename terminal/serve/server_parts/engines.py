@@ -808,7 +808,7 @@ def own_path_context_warning(cfg: dict, args: list, vram_mib: float | None) -> s
         return None
 
 
-PARALLEL_MAX = 8      # without a layer split the engine's batch window holds at most 8 rows (kVerifyNarrowT); --batch-mtp waves more through it
+PARALLEL_MAX = 16     # rows a batch window holds = kVerifyMaxT (= kWindowMaxT, 16 in this build); the engine clamps --batch above that itself
 
 
 SPLIT_MAX_LANES = 8   # the all-cards split engine runs 1..8 lanes (strata_control/split_engine.py MAX_LANES)

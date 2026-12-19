@@ -19060,6 +19060,8 @@ int main(int argc, char** argv) {
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
             int64_t drafts_off = 0, drafts_acc = 0;   ///< --batch-mtp: the proposals its windows checked / kept since the admission (BDONE's drafts=, #5890)
+            // its share of the decode expert-cache lookups since the admission (BDONE's hits=, lookups=, offloaded=)
+            int64_t stat_hits = 0, stat_look = 0, stat_off = 0;
             strata::core::SlotHold hold;   ///< GEN / BGEN hold=N:ID (the server's thinking budget): the slot ends with BDONE "hold" after N emitted tokens unless ID came first
             Clock::time_point t0;
             // the slot's own conversation cache: the tokens its sessions hold (the prompt, then every token a window
@@ -20239,6 +20241,8 @@ int main(int argc, char** argv) {
             }
             const uint64_t batch_caps_before = strata::core::Verifier::graphs_made();
             const Clock::time_point w0 = Clock::now();
+            const int64_t st_h0 = drive.d.cache_hits, st_a0 = drive.d.cache_admitted;
+            const int64_t st_r0 = drive.d.cache_refused, st_o0 = drive.d.offload_entries;
             if (!ver.run_slot_rows(rows, S, tok, pos, win_pool_fn, win_pool_user, outb, err) || drive.d.failed) {
                 if (!drive.d.failed && strata::core::shared_kv_is_pool_oom_error(err) &&
                     cudaPeekAtLastError() == cudaSuccess && skv_retries < (int) bs.size() + 4 &&
@@ -20262,6 +20266,23 @@ int main(int argc, char** argv) {
                 return false;
             }
             const Clock::time_point w1 = Clock::now();
+            {   // the window's decode cache counters, attributed to the active slots by rows (BDONE's hits=/lookups=/offloaded=)
+                int64_t tot_rows = 0;
+                for (int a = 0; a < A; ++a) tot_rows += nrow[a];
+                if (tot_rows > 0) {
+                    const int64_t dh = std::max<int64_t>(0, drive.d.cache_hits - st_h0);
+                    const int64_t dl = std::max<int64_t>(0, (drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused)
+                                                            - (st_h0 + st_a0 + st_r0));
+                    const int64_t dof = std::max<int64_t>(0, drive.d.offload_entries - st_o0);
+                    for (int a = 0; a < A; ++a) {
+                        BSlot& q = bs[(size_t) active[a]];
+                        const double share = (double) nrow[a] / (double) tot_rows;
+                        q.stat_hits += (int64_t) std::llround(share * (double) dh);
+                        q.stat_look += (int64_t) std::llround(share * (double) dl);
+                        q.stat_off += (int64_t) std::llround(share * (double) dof);
+                    }
+                }
+            }
             // The adaptive VRAM tier, as the solo loop runs it: every --adapt-every windows, on a thread beside the commit and
             // the drafts.  Every stage's window has finished here (run_slot_rows synchronised each stage's stream), and
             // nothing in flight reads the cache slots a swap overwrites; the swapped-in experts are landed (apply_pending)
@@ -20390,7 +20411,7 @@ int main(int argc, char** argv) {
                                     : sl.p + 2 > o.max_context ? "length" : nullptr;
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+                        std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(), strata::program::bdone_stats_text(sl.stat_hits, sl.stat_look, sl.stat_off).c_str());
                         sl.active = false;
                         sl.cached = o.prompt_cache > 0 && !sl.img && !sl.tainted;
                         if (sl.cached) sl.cached_tick = ++slot_cache_clock;
@@ -21245,7 +21266,7 @@ int main(int argc, char** argv) {
                     sl.ids.push_back(sl.x);
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-                        std::printf("BDONE %d %lld %s %.1f%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str());
+                        std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms, strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(), strata::program::bdone_stats_text(sl.stat_hits, sl.stat_look, sl.stat_off).c_str());
                         sl.active = false;
                         // a pipelined slot is a cache again (#857: a request left alone in its slot goes back to the solo path with its
                         // drafts): its state is final once its last window has left the last stage.  A later group window whose pad

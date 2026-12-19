@@ -18,4 +18,15 @@ inline std::string bdone_drafts_text(int64_t checked, int64_t kept) {
     return " drafts=" + std::to_string((long long) checked) + ":" + std::to_string((long long) kept);
 }
 
+/// The slot's share of the decode expert-cache lookups (keys the server reads like `read=` and `drafts=`).
+/// A batch slot decodes inside the shared windows, whose cache counters are the engine's global counters;
+/// the window step attributes each window's counts to its active slots by rows, and BDONE carries them here
+/// so the server's per-request hit rate covers the slot's decode too (not just the admission token's DONE).
+inline std::string bdone_stats_text(int64_t hits, int64_t lookups, int64_t offloaded) {
+    if (lookups <= 0) return std::string();
+    std::string s = " hits=" + std::to_string((long long) hits) + " lookups=" + std::to_string((long long) lookups);
+    if (offloaded > 0) s += " offloaded=" + std::to_string((long long) offloaded);
+    return s;
+}
+
 }  // namespace strata::program

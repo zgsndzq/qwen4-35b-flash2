@@ -1874,6 +1874,11 @@ class StrataEngine:
                     if colon and offered.isdigit() and accepted.isdigit():
                         self.last["drafts_offered"] = (self.last.get("drafts_offered") or 0) + int(offered)
                         self.last["drafts_accepted"] = (self.last.get("drafts_accepted") or 0) + int(accepted)
+                elif eq and key in ("hits", "lookups", "offloaded"):   # the slot's decode expert-cache counters
+                    try:
+                        self.last[key] = (self.last.get(key) or 0) + max(0, int(value))
+                    except ValueError:
+                        pass
 
     def _raise_if_fatal_gpu(self, line: str) -> None:
         """#4350: the engine's ERR line "fatal GPU error: ..." means it is ending (its GPU context is gone).  The request in flight fails
@@ -4629,6 +4634,7 @@ class Service:
         self.terminal_requests: dict[str, dict] = {}
         self.terminal_events = collections.deque(maxlen=128)  # fixed-shape request transitions only
         self.terminal_event_seq = 0
+        self.console_seq = 0    # per-request tag for the CLI progress lines (#1, #2, ...) so parallel streams can be told apart
         # HTTP admission is reserved before generation or SSE headers. This bounds pending inference calls even
         # while a model is loading or a request is between MCP rounds; the engine's own slots remain unchanged.
         self.max_queue: int | None = None
@@ -6450,7 +6456,7 @@ class Service:
                 break
         return max(0.0, (s["generated"] - base) / window_s)
 
-    def _progress(self, last_print, every=1.0, st=None, rate=None):
+    def _progress(self, last_print, every=1.0, st=None, rate=None, tag=None):
         """A progress line in the server window every `every` seconds while a request runs."""
         now = time.time()
         if now - last_print < every:
@@ -6458,10 +6464,11 @@ class Service:
         with self.status_lock:
             s = dict(self.status if st is None else st)
         el = now - s.get("started", now)
+        head = f"[strata {tag}]" if tag else "[strata]"
         if s.get("first_token") is None:
             pr = getattr(self.engine, "progress", None)   # (position reached, prompt tokens): a reused prefix counts
             done = f"{pr[0]:,} of {pr[1]:,}" if pr and pr[1] else f"{s.get('prompt_tokens', 0):,}"   # as read (#29)
-            print(f"[strata] reading the prompt: {done} tokens, {el:.0f} s so far", flush=True)
+            print(f"{head} reading the prompt: {done} tokens, {el:.0f} s so far", flush=True)
         else:
             samples = self.rate if (rate is None and (st is None or st is self.status)) else (rate or ())
             mean = s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
@@ -6469,7 +6476,7 @@ class Service:
             # #984: while a thinking budget applies, the thinking line shows it, not the request's max_tokens
             limit = (f"budget {s['thinking_budget']} (max {s.get('max_tokens')})"
                      if s["phase"] == "thinking" and s.get("thinking_budget") else f"max {s.get('max_tokens')}")
-            print(f"[strata] {s['phase']}: {s['generated']} of {limit} tokens, {mean:.1f} tok/s avg, "
+            print(f"{head} {s['phase']}: {s['generated']} of {limit} tokens, {mean:.1f} tok/s avg, "
                   f"{recent:.1f} tok/s 3s, {el:.0f} s", flush=True)
         return now
 
@@ -6630,6 +6637,9 @@ class Service:
         st = {} if par else self.status
         rate = collections.deque(maxlen=8192) if par else self.rate
         request_id = uuid.uuid4().hex[:12]
+        with self.status_lock:
+            self.console_seq += 1
+            tag = f"#{self.console_seq}"
         setattr(cancel, "_strata_request_id", request_id)
         deadline = time.monotonic() + self.queue_timeout_s if self.queue_timeout_s is not None else None
         if deadline is not None:
@@ -6762,7 +6772,7 @@ class Service:
                             last_out = time.perf_counter()
                             for t in gen:
                                 if t is None:               # heartbeat while the engine is quiet
-                                    last_print = self._progress(last_print, st=st, rate=rate)
+                                    last_print = self._progress(last_print, st=st, rate=rate, tag=tag)
                                     last_out = time.perf_counter()
                                     yield "ping", None
                                     continue
@@ -6799,7 +6809,7 @@ class Service:
                                 else:
                                     evs = cut(parser.feed(piece))
                                 self._note(n, evs, st, rate)
-                                last_print = self._progress(last_print, st=st, rate=rate)
+                                last_print = self._progress(last_print, st=st, rate=rate, tag=tag)
                                 for ev in evs:
                                     if self.reasoning_loop_recovery and ev.kind == "reasoning":
                                         reasoning_text += ev.text or ""
