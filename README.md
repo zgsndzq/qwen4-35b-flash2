@@ -186,6 +186,12 @@ terminal chat client. No CUDA toolkit, no MSVC, no engine build.
 A dense 27B reaches several hundred tok/s because it fits entirely on the card —
 not a fair comparison. Everything above is what this hardware actually measured.
 
+## License
+
+The code in this repository is **MIT + NO CLAUDE (MITNC-1.0)** — see [LICENSE](LICENSE).
+MIT-style permissions for everyone except the Excluded Parties defined in Section 2.
+The model weights keep their own upstream licenses (see the model cards above).
+
 ---
 
 ## 中文
@@ -290,3 +296,8 @@ abliterated 权重是 **SC117 的**（[SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-G
 200 tok/s 已经接近这张 8GB 卡跑 35B MoE 的上限：专家 11.3GB，GPU 只能装约 3GB，
 其余 10.9GB 在 RAM 上走 PCIe。Dense 27B 能到几百是因为全驻显存，不可直接类比。
 以上每个数字都是这台机器实测，没有估算。
+
+### 代码协议
+
+仓库代码采用 **MIT + NO CLAUDE（MITNC-1.0）**，见 [LICENSE](LICENSE)：除第 2 条定义的
+Excluded Party 外，所有人享有 MIT 式许可；模型权重仍沿用各自上游协议（见上文模型卡）。
