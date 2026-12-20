@@ -54,15 +54,66 @@ class Config:
                 out[key] = cls._expand(out[key])
         return out
 
+    @staticmethod
+    def _flat(value: Any) -> list[str]:
+        """An ``args``/``user_args`` value as a flat argv list (dict form expanded, list form kept)."""
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            return Config._expand(value)
+        return list(value)
+
+    @classmethod
+    def _merge_model(cls, base: dict, main: dict) -> dict:
+        """Merge a model_config (base) into the run config (main).  Scalars from the run config win; dicts
+        (vision, dflash2, ...) merge key by key; args/user_args concatenate model first so the model's file
+        flags stay at the front of the engine argv."""
+        out = dict(base)
+        for key, value in main.items():
+            if key in ("args", "user_args"):
+                continue
+            if key in out and isinstance(out[key], dict) and isinstance(value, dict):
+                out[key] = {**out[key], **value}
+            else:
+                out[key] = value
+        for key in ("args", "user_args"):
+            if key in base or key in main:
+                out[key] = cls._flat(base.get(key)) + cls._flat(main.get(key))
+        return out
+
+    @classmethod
+    def _resolve_model_config(cls, obj: Any, path: Any) -> Any:
+        """Follow an optional ``"model_config"`` reference (a path relative to the run config's own folder).
+        Configs without the key are returned untouched, so the split is fully backward compatible."""
+        if not isinstance(obj, dict):
+            return obj
+        ref = obj.pop("model_config", None)
+        if not ref or not isinstance(ref, str):
+            return obj
+        mp = Path(ref)
+        if not mp.is_absolute():
+            mp = Path(path).resolve().parent / mp
+        if not mp.is_file():
+            raise SystemExit(f"[strata] {path}: model_config {ref!r} not found ({mp})")
+        try:
+            model = json.loads(mp.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError as e:
+            raise SystemExit(
+                f"[strata] {mp} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}.") from None
+        if not isinstance(model, dict):
+            raise SystemExit(f"[strata] {mp}: model_config must be a JSON object")
+        return cls._merge_model(model, obj)
+
     @classmethod
     def from_text(cls, text: str, path: Any) -> dict:
         """The config from already-read text (the launch hashes the bytes separately; this only parses them)."""
         try:
-            return cls.parse(json.loads(text))
+            obj = json.loads(text)
         except json.JSONDecodeError as e:
             raise SystemExit(
                 f"[strata] {path} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}. In \"args\"/"
                 '"user_args" each option is a "key": value pair (or a bare list entry in the old flat form).') from None
+        return cls.parse(cls._resolve_model_config(obj, path))
 
     @classmethod
     def from_path(cls, path) -> dict:
