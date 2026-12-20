@@ -82,27 +82,54 @@ class Config:
         return out
 
     @classmethod
-    def _resolve_model_config(cls, obj: Any, path: Any) -> Any:
-        """Follow an optional ``"model_config"`` reference (a path relative to the run config's own folder).
-        Configs without the key are returned untouched, so the split is fully backward compatible."""
-        if not isinstance(obj, dict):
-            return obj
-        ref = obj.pop("model_config", None)
+    def _load_ref(cls, obj: dict, key: str, path: Any) -> tuple[dict | None, Any]:
+        """Pop a reference key and load the JSON it points to (relative to the run config's folder).
+        Returns (loaded dict, None) or (None, obj) when the key is absent or not a string."""
+        ref = obj.pop(key, None)
         if not ref or not isinstance(ref, str):
-            return obj
-        mp = Path(ref)
-        if not mp.is_absolute():
-            mp = Path(path).resolve().parent / mp
-        if not mp.is_file():
-            raise SystemExit(f"[strata] {path}: model_config {ref!r} not found ({mp})")
+            return None, obj
+        rp = Path(ref)
+        if not rp.is_absolute():
+            rp = Path(path).resolve().parent / rp
+        if not rp.is_file():
+            raise SystemExit(f"[strata] {path}: {key} {ref!r} not found ({rp})")
         try:
-            model = json.loads(mp.read_text(encoding="utf-8-sig"))
+            data = json.loads(rp.read_text(encoding="utf-8-sig"))
         except json.JSONDecodeError as e:
             raise SystemExit(
-                f"[strata] {mp} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}.") from None
-        if not isinstance(model, dict):
-            raise SystemExit(f"[strata] {mp}: model_config must be a JSON object")
-        return cls._merge_model(model, obj)
+                f"[strata] {rp} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}.") from None
+        if not isinstance(data, dict):
+            raise SystemExit(f"[strata] {rp}: {key} must be a JSON object")
+        return data, obj
+
+    @classmethod
+    def _merge_features(cls, features: dict, main: dict) -> dict:
+        """Merge a runtime-features file (flat env keys) into the run config's ``env``.  Keys starting with
+        ``_`` are metadata (e.g. ``_note``) and are skipped.  An explicit key in the run config's env wins,
+        so this file is a convenient default set that a machine can still override locally."""
+        env = dict(main.get("env") or {})
+        for key, value in features.items():
+            if key.startswith("_") or key in env:
+                continue
+            env[key] = value
+        out = dict(main)
+        out["env"] = env
+        return out
+
+    @classmethod
+    def _resolve_refs(cls, obj: Any, path: Any) -> Any:
+        """Follow the optional split references, relative to the run config's folder:
+        ``model_config`` (model assets) merges as a base; ``features`` (our opt-in switches) merges into env.
+        Configs without these keys are returned untouched, so the split is fully backward compatible."""
+        if not isinstance(obj, dict):
+            return obj
+        model, obj = cls._load_ref(obj, "model_config", path)
+        if model is not None:
+            obj = cls._merge_model(model, obj)
+        features, obj = cls._load_ref(obj, "features", path)
+        if features is not None:
+            obj = cls._merge_features(features, obj)
+        return obj
 
     @classmethod
     def from_text(cls, text: str, path: Any) -> dict:
@@ -113,7 +140,7 @@ class Config:
             raise SystemExit(
                 f"[strata] {path} is not valid JSON: {e.msg} at line {e.lineno}, column {e.colno}. In \"args\"/"
                 '"user_args" each option is a "key": value pair (or a bare list entry in the old flat form).') from None
-        return cls.parse(cls._resolve_model_config(obj, path))
+        return cls.parse(cls._resolve_refs(obj, path))
 
     @classmethod
     def from_path(cls, path) -> dict:
