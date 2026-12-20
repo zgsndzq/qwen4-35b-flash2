@@ -1040,7 +1040,6 @@ bool DraftPolicy::keep_draft(ChainState& st, int idx, float p, int cap) const {
 
 double DraftPolicy::chain_rate(int match) const {
     // prior: a chained draft is a lookup continuing the MTP's drafts - weaker evidence than a plain match of that length
-    // qwen4-local: 5th bucket (0.95) only reachable when QWEN4_DRAFT_BUCKETS=5.
     static const double kChainPrior[kBuckets] = {0.45, 0.65, 0.8, 0.9, 0.95};
     const int b = bucket(match);
     return (cok_[b] + kPriorN * kChainPrior[b]) / (cok_[b] + cbad_[b] + kPriorN);

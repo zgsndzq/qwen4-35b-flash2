@@ -99,6 +99,8 @@ O200K_PATTERN = (
     r"|\s+"
 )
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
+# Qwen4 (`tokenizer.ggml.pre = "qwen4"`) uses the qwen35 splitting rule with ignore_merges=true (llama.cpp src/llama-vocab.cpp).
+IGNORE_MERGES_PRES = O200K_PRES + ("qwen4",)
 
 
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
@@ -125,6 +127,22 @@ QWEN2_PATTERN = (
 LING32_PATTERN = (
     r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+"
 )
+
+
+# NemoChonk-Nano-95B-A7B's pre-tokenizer: the Tekken v15 `config.pattern` of the model's own tekken.json (and the one Split of the pack's tokenizer.json), copied as written.  It is the o200k
+# shape WITHOUT the contraction arms, with the digit rule `\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}` (numbers are cut into groups of three from the right) and a `[\r\n/]*` tail on
+# the punctuation arm.  Checked id for id against mistral_common 1.13 (terminal/serve/test_nemochonk_tokenizer.py).  Byte-level BPE, ignore_merges False; ids 0..999 are control tokens.
+NEMOCHONK_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))"
+    r"|\p{N}{1,2}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+NEMOCHONK_PRES = ("nemochonk",)       # only the name Strata's own tokenizer directory writes: a GGUF's `tekken-*` pre names are NOT claimed (their digit rule has not been checked against this one)
 
 
 def _sequence_findall(patterns, text: str) -> list[str]:
@@ -162,6 +180,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "qwen2"
     if p == "ling32":
         return "ling32"
+    if p in NEMOCHONK_PRES:
+        return "nemochonk"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES:
@@ -180,7 +200,7 @@ class Tokenizer:
         self.nfc = normalizer == "nfc"
         # Qwen4-35B-A3B's "qwen4" pre-tokenizer is qwen35's split rule with ignore_merges on, as llama.cpp reads it
         # (src/llama-vocab.cpp: pre_type = QWEN35; ignore_merges = true).
-        self.ignore_merges = pre in O200K_PRES or pre == "qwen4"
+        self.ignore_merges = pre in IGNORE_MERGES_PRES
         if pre_tokenizer_kind(pre) is None:
             # Not a fallback: another model's pre-tokenizer splits text differently, so encoding with the qwen35 rule would
             # change every prompt without any error (llama.cpp has one rule per `tokenizer.ggml.pre` type for the same reason).
@@ -228,6 +248,9 @@ class Tokenizer:
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "ling32":
             self._re = regex.compile(LING32_PATTERN)
+            self._split = self._re.findall
+        elif pre_tokenizer_kind(pre) == "nemochonk":
+            self._re = regex.compile(NEMOCHONK_PATTERN)
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
@@ -325,7 +348,10 @@ class Tokenizer:
                     sp["tokenizer.ggml.eos_token_id"] = int(ids[eos])
             except Exception:
                 pass
-        return cls([str(x) for x in tokens], merges, [types.get(i, 1) for i in range(n)], pre, sp)
+        tk = cls([str(x) for x in tokens], merges, [types.get(i, 1) for i in range(n)], pre, sp)
+        if m.get("ignore_merges") is True:
+            tk.ignore_merges = True
+        return tk
 
     # -------------------------------------------------------------- the algorithm
     def _bpe(self, word: str) -> list[str]:

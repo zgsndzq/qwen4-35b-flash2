@@ -187,9 +187,7 @@ void mark_learned_real(CostFile& cf);
 class DraftPolicy {
 public:
     static constexpr int kMaxT = 64;
-    // qwen4-local: size for the widest tunable bucket count. The active count
-    // is draft_policy.cpp's qwen4_buckets() (env QWEN4_DRAFT_BUCKETS, 4 or 5).
-    static constexpr int kBuckets = 5;
+    static constexpr int kBuckets = 5;   // qwen4-local: slot 4 only used when QWEN4_DRAFT_BUCKETS=5; else upstream 4-bucket behaviour
     static constexpr int kCtxBuckets = 3;   // STRATA_SPEC_COST: row costs per context length (< 6K, < 24K, longer)
 
     explicit DraftPolicy(int max_t, double margin = 0.03);
