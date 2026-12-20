@@ -38,7 +38,7 @@
     "--kv-resident",
     "8192",
     "--max-context",
-    "131072",
+    "196608",
     "--vram-reserve-mib",
     "300",
     "--expert-cache",
