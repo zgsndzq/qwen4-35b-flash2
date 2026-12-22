@@ -1083,6 +1083,62 @@ class ToolCall:
     name: str
     arguments: dict
     id: str = field(default_factory=lambda: "call_" + uuid.uuid4().hex[:24])
+    # A parameter whose value the model spelled otherwise than the template writes it back (`True` for true, `1.50`,
+    # `{"a":1}`, ...): its text as written.  See WrittenCalls.
+    written: dict = field(default_factory=dict, repr=False, compare=False)
+
+
+class WrittenCalls:
+    """The text a model wrote for its tool calls' non-string values, kept by call id, so a call that comes back in the
+    history is rendered as the model wrote it. Ported from upstream 0.2.38 so the merged responses.py imports cleanly;
+    with our (pre-merge) server.py this cache is only ever read, never populated, so it is effectively a no-op."""
+
+    MAX = 4096
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+        self._calls: OrderedDict = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(name, arguments) -> str | None:
+        try:
+            return json.dumps([name, arguments], sort_keys=True, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return None
+
+    def remember(self, call: "ToolCall") -> None:
+        if not self.enabled or not call.id or not (getattr(call, "written", None) or len(call.arguments or {}) > 1):
+            return
+        key = self._key(call.name, call.arguments)
+        if key is None:
+            return
+        with self._lock:
+            self._calls[call.id] = (key, dict(getattr(call, "written", None) or {}), list(call.arguments))
+            self._calls.move_to_end(call.id)
+            while len(self._calls) > self.MAX:
+                self._calls.popitem(last=False)
+
+    def lookup(self, call_id, name, arguments) -> dict | None:
+        if not self.enabled or not isinstance(call_id, str) or not isinstance(arguments, dict):
+            return None
+        with self._lock:
+            got = self._calls.get(call_id)
+        if got is None or got[0] != self._key(name, arguments):
+            return None
+        return got[1] or None
+
+    def lookup_call(self, call_id, name, arguments) -> tuple | None:
+        if not self.enabled or not isinstance(call_id, str) or not isinstance(arguments, dict):
+            return None
+        with self._lock:
+            got = self._calls.get(call_id)
+        if got is None or got[0] != self._key(name, arguments):
+            return None
+        return dict(got[1]), list(got[2])
+
+
+WRITTEN_CALLS = WrittenCalls(os.environ.get("STRATA_TOOL_ARGS_AS_WRITTEN", "1") != "0")
 
 
 @dataclass
