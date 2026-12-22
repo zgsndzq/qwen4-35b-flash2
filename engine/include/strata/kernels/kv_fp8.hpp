@@ -20,7 +20,6 @@
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #endif
-#endif
 
 #if defined(__HIPCC__)
 #define STRATA_KVF8_MEMCPY __builtin_memcpy   // clang HIP with the MSVC STL (Windows): std::memcpy is host-only inside a __host__ __device__ function

@@ -34375,6 +34375,10 @@ int main(int argc, char** argv) {
                                          : from_sfx ? sbuf[(size_t) i - 1]
                                                     : drafts[(size_t) i - 1];
                 for (int i = 0; i < chain_n; ++i) window[(size_t) (T_mtp + i)] = cbuf[(size_t) i];
+                if (!keep_sync()) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                drive.d.layers = 0;
+                drive.d.experts = 0;
+                drive.d.failed = false;
                 // STRATA_UBTREE serve: read the tree the DFlash2 graph just built and pick the verified width. Same
                 // guard as the CLI tree path - no tree on the first/merged/gated/suffix/chain/layer-split windows.
                 serve_round_tree = false;
@@ -34462,6 +34466,7 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
+                }
                 if (batch_direct_slot && T > direct_decode_cap) {
                     T = direct_decode_cap;
                     T_mtp = std::min(T_mtp, T);
@@ -34536,13 +34541,6 @@ int main(int argc, char** argv) {
                     mk_rows += gm_on ? gm_rows : 0;
                     mk_ms += std::chrono::duration<double, std::milli>(Clock::now() - mq0).count();
                 }
-                const bool timed_round = !first_window;
-                const Clock::time_point round0 = Clock::now();
-                if (p + T > o.max_context) break;
-                if (!keep_sync()) { std::printf("ERR %s\n", err.c_str()); return 1; }
-                drive.d.layers = 0;
-                drive.d.experts = 0;
-                drive.d.failed = false;
                 // #463: the previous adapt round's copies land first - with a non-blocking query, whether a swapped-in
                 // expert ran on the GPU or the CPU (they round differently) depended on the copy's timing
                 // (STRATA_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
