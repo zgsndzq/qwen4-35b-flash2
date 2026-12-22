@@ -130,7 +130,8 @@ def run_one(i: int, n: int, base: str, cfg: dict, ns) -> dict:
 	req = chat_client.ChatRequest(
 		messages,
 		temperature=cfg.get("temp"),
-		max_tokens=cfg.get("max_tokens"),          # null in config.json -> not sent (llmchat's default)
+		max_tokens=None,          # full page to EOS, as this script is designed; do NOT inherit llmchat chat's
+		                          # max_tokens (config.json now sets 8 for short chat replies -> empty HTML here)
 		think=_think(cfg.get("think")),
 		effort=cfg.get("effort"),
 		top_p=cfg.get("top_p"),
