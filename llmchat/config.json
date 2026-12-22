@@ -4,14 +4,14 @@
   "slot_min": 8192,
   "slot_grow": 2048,
   "think": "server",
-  "effort": null,
+  "effort": "low",
   "recall": "off",
   "temp": null,
   "top_p": null,
   "top_k": null,
   "min_p": null,
   "presence_penalty": null,
-  "max_tokens": null,
+  "max_tokens": 8,
   "sys_file": "",
   "tui": true
 }

@@ -1,5 +1,5 @@
 {
-  "model_name": "qwen4-35b-a3b-gsq-iq3xxs-alesha",
+  "model_name": "qwen4-35b-a3b",
   "model_root": "E:\\qwen4\\models",
   "tokenizer": "alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
   "args": [

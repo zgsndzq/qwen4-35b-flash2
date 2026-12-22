@@ -22,4 +22,4 @@ if "%STRATA_KILL_STRAY%"=="1" (
 
 title strata-server llmserver.json :%PORT%
 "%PY%" "%ROOT%\terminal\serve\server.py" --engine strata --config "%ROOT%\runtime\%CONFIG%" --port %PORT%
-if not defined STRATA_NO_PAUSE pause
+if defined STRATA_PAUSE_ON_EXIT pause

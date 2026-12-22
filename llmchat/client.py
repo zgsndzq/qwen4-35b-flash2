@@ -146,8 +146,11 @@ class Client:
                     if "timings" in obj:           # the last chunk carries them
                         timings = obj["timings"]
                     delta = (obj.get("choices") or [{}])[0].get("delta") or {}
-                    self._collect("thinking", delta.get("reasoning_content"),
-                                  reasoning, on_delta)
+                    # Newer llama.cpp servers stream thinking under "reasoning"
+                    # (older ones used "reasoning_content").
+                    thinking = (delta.get("reasoning_content") or delta.get("reasoning")
+                                or delta.get("reasoning_text"))
+                    self._collect("thinking", thinking, reasoning, on_delta)
                     self._collect("content", delta.get("content"), content, on_delta)
         except Exception as e:
             raise ConnectionError(
