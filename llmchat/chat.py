@@ -26,11 +26,11 @@ OPTIONS = (
     ("temp", ("--temp",),
      {"type": float, "default": None, "help": "sampling temperature (omit = server --temp)"}),
     ("think", ("--think",),
-     {"choices": ("on", "off", "server"), "default": "on",
-      "help": "thinking switch (server = keep the server's -rea)"}),
+     {"choices": ("on", "off", "server"), "default": "server",
+      "help": "thinking switch (server = keep the server's setting, default)"}),
     ("effort", ("--effort",),
-     {"choices": ("xhigh", "high", "medium", "low"), "default": None,
-      "help": "thinking effort (omit = server default)"}),
+     {"choices": ("xhigh", "high", "medium", "low", "off", "none"), "default": None,
+      "help": "thinking effort (off/none disables thinking; omit = server default)"}),
     ("top_p", ("--top-p",),
      {"type": float, "default": None, "help": "nucleus sampling (omit = server default)"}),
     ("top_k", ("--top-k",),
@@ -42,11 +42,11 @@ OPTIONS = (
      {"type": float, "default": None,
       "help": "presence penalty (0 = off; small quants sometimes want 1.5)"}),
     ("timeout", ("--timeout",),
-     {"type": float, "default": None, "help": "seconds without data (required)"}),
+     {"type": float, "default": 600, "help": "seconds without data (default 600)"}),
     ("slot_min", ("--slot-min",),
-     {"type": int, "default": None, "help": "no slot file below this many tokens"}),
+     {"type": int, "default": 8192, "help": "no slot file below this many tokens (default 8192)"}),
     ("slot_grow", ("--slot-grow",),
-     {"type": int, "default": None, "help": "re-save the slot after this much growth"}),
+     {"type": int, "default": 2048, "help": "re-save the slot after this much growth (default 2048)"}),
     ("max_tokens", ("--max-tokens",),
      {"type": int, "default": None, "help": "per-turn answer limit (omit = run to EOS)"}),
     ("hide_thinking", ("--hide-thinking",),
@@ -88,7 +88,7 @@ OPTIONS = (
 )
 
 
-REQUIRED = ("base_url", "timeout", "slot_min", "slot_grow")
+REQUIRED = ("base_url",)
 
 
 def config_path(profile=None):
@@ -546,7 +546,7 @@ def main(argv=None):
             use_tui = False
     ui.PLAIN = not use_tui                      # read_user never builds a session of its own behind the decision above
     log("input: single line (the console's own mouse selection and copy work; /paste for a long text)" if not use_tui
-        else "input: multi-line (Enter sends, Esc+Enter newline; Ctrl+Insert copies, Shift+Insert pastes)")
+        else "input: multi-line (Enter sends, Ctrl+J / Esc+Enter newline; Ctrl+Insert copies, Ctrl+V / Shift+Insert pastes)")
     chat.resume()
     return chat.run()
 

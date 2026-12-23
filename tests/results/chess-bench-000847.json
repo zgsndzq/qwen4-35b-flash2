@@ -1,0 +1,5 @@
+{
+  "prompt": "画一个中国象棋的布局棋盘，用html+css+js，不能用svg和canvas，只能用纯粹的html+css+js来生成",
+  "best": "P3-base",
+  "arms": []
+}

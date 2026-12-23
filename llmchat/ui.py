@@ -107,7 +107,7 @@ def clip_paste() -> str:
 
 
 def _make_bindings():
-    """Enter submits, Esc+Enter inserts a newline (the default is the reverse); the clipboard keys do not depend on the
+    """Enter submits, Ctrl+J / Esc+Enter insert a newline; the clipboard keys do not depend on the
     terminal: Ctrl+Insert copies (the selection, or the whole prompt when nothing is selected), Shift+Insert or Ctrl+V
     pastes."""
     from prompt_toolkit.filters import emacs_insert_mode, vi_insert_mode
@@ -122,6 +122,7 @@ def _make_bindings():
         get_by_name("accept-line").call(event)
 
     @kb.add("escape", "enter")
+    @kb.add("c-j")
     def _newline(event):
         event.current_buffer.insert_text("\n")
 
@@ -142,6 +143,7 @@ def _make_bindings():
     def _paste(event):
         text = clip_paste()
         if text:
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
             event.current_buffer.insert_text(text)
 
     return kb

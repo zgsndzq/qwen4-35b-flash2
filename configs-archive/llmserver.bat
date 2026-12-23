@@ -22,4 +22,7 @@ if "%STRATA_KILL_STRAY%"=="1" (
 
 title strata-server llmserver.json :%PORT%
 "%PY%" "%ROOT%\terminal\serve\server.py" --engine strata --config "%ROOT%\runtime\%CONFIG%" --port %PORT%
-if not defined STRATA_NO_PAUSE pause
+set "EXITCODE=%ERRORLEVEL%"
+echo.
+echo [strata] server exited with code %EXITCODE% - press any key to close this window...
+pause >nul
