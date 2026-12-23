@@ -17993,6 +17993,17 @@ int main(int argc, char** argv) {
             // where the drafter's weights come from: the last stage's card by default (its head rows and embedding path), as the MTP's
             const bool df2_on_last = multi_gpu && last_st != nullptr && !df2_first;
             const bool df2_chain = n_stages > 1;   // the taps come from several verifiers (gather_taps lands them on the drafter's card)
+            // STRATA_UBTREE (serve path): set tree mode BEFORE df2.bind()/prepare() so the tree graphs are captured.
+            // Setting it after prepare() only destroys exec_tree_ and leaves last_tree() with no tree nodes.
+            {
+                const char* ue = std::getenv("STRATA_UBTREE");
+                const int ureq = (ue != nullptr && ue[0] != '\0') ? std::atoi(ue) : 0;
+                if (ureq > 0 && !multi_gpu) {
+                    df2.set_tree_mode(true, ureq != 3);
+                    df2.set_tree_rows(strata::spec::TreePlan::kMaxT - 1);
+                    std::fprintf(stderr, "strata serve: STRATA_UBTREE=%d active: DFlash2 T<=16 tree mode on (serve init gate)\n", ureq);
+                }
+            }
             if (df2.device() != strata::core::primary_device() && strata::core::native_embed() != nullptr && strata::core::native_embed()->in_vram()) why_not = "the embedding table sits in the primary card's VRAM (STRATA_EMBED_VRAM), out of reach of the drafter's card";
             else if (!(df2_chain ? ver.tapping_chain() : ver.tapping())) why_not = "the verifier keeps no taps here";
             else if ((!prefill_head_alias_df2_bound && !df2.bind(df2_on_last ? last_st->wt : wt, multi_gpu ? &last_st->head : &native_head, df2_vocab_path(), why_not, df2_first ? last_st->dev : -1)) ||
@@ -18030,18 +18041,6 @@ int main(int argc, char** argv) {
                                          "from earlier stage(s) alongside boundary handoff\n",
                                  df2.device(), sp_plan.forwarded_taps, sp_plan.total_taps,
                                  (double) sp_plan.forwarded_bytes_per_row / 1024.0);
-                }
-                // STRATA_UBTREE (serve path): the CLI's gate lives in the spec_loop block below, which --serve never
-                // enters. Turn the tree drafter on HERE, at serve init, with a plain feature gate - no ple/greedy
-                // preconditions - so the T<=16 tree kernels compiled by P1 actually run in the serve loop.
-                {
-                    const char* ue = std::getenv("STRATA_UBTREE");
-                    const int ureq = (ue != nullptr && ue[0] != '\0') ? std::atoi(ue) : 0;
-                    if (ureq > 0 && !multi_gpu) {
-                        df2.set_tree_mode(true, ureq != 3);
-                        df2.set_tree_rows(strata::spec::TreePlan::kMaxT - 1);
-                        std::fprintf(stderr, "strata serve: STRATA_UBTREE=%d active: DFlash2 T<=16 tree mode on (serve init gate)\n", ureq);
-                    }
                 }
                 std::fprintf(stderr, "strata serve: DFlash2 drafter on (%s, graphs captured in %.0f ms); windows up to %d tokens; %s%s\n",
                              o.draft_model.c_str(), df2.ms_capture, o.spec, df2_solo ? "no MTP layer is loaded (--draft-fallback none)" : "the MTP layer stays as the fallback",
@@ -34865,7 +34864,7 @@ int main(int argc, char** argv) {
                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
                 if (any_shared_kv() && shared_kv_min_free_pages() < (int64_t) T)
                     (void) evict_idle_shared_kv((int64_t) T, -1, admit_slot, /*ignore_in_main=*/false, /*allow_evict_main=*/false);
-                const bool track_draft=!merged && !srv_round_tree && !win_forced && fol==nullptr && !gated_proposal;
+                const bool track_draft=!merged && !srv_round_tree && !serve_round_tree && !win_forced && fol==nullptr && !gated_proposal;
                 DraftControl::Ticket gen_ticket{};
                 auto reserve_gen=[&]() {
                     if(!track_draft)return true;
