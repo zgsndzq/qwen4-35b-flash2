@@ -32,13 +32,13 @@
 
   "args": [
     "--ple-io",
-    "direct",
+    "mmap",
     "--kv",
     "k8v4",
     "--kv-resident",
-    "8192",
+    "4096",
     "--max-context",
-    "196608",
+    "131072",
     "--vram-reserve-mib",
     "300",
     "--expert-cache",

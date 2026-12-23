@@ -2,6 +2,7 @@
   "_note": "RUNTIME opt-in switches for THIS machine (sm_89 / DFlash2). These are read by the engine via getenv; unset = upstream behaviour. Compile-time features live in qwen4/features.ini. Values here merge into llmserver.json's env; a key set in llmserver.json env wins.",
 
   "STRATA_RESIDENT_HEADROOM_GIB": "1",
+  "STRATA_RESIDENT_PIN": "0",
   "STRATA_SLOT_SLIM": "1",
   "STRATA_SM89_PERF": "1",
   "STRATA_HC_SOA128": "1",
