@@ -1,0 +1,9 @@
+{
+  "base_url": "http://127.0.0.1:18080",
+  "think": "on",
+  "effort": "medium",
+  "temp": 0.6,
+  "timeout": 600,
+  "keep_thinking": true,
+  "tui": true
+}
