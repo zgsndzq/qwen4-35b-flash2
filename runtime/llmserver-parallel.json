@@ -65,5 +65,6 @@
     "gpu": false,
     "max_tokens": 1024,
     "threads": 6
-  }
+  },
+  "max_tokens": 16384
 }
