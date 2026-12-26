@@ -10,9 +10,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "strata/core/env_flag.hpp"
 
 namespace strata::glimmer {
 
@@ -103,6 +106,26 @@ public:
     static constexpr int kMaxWidth = 64;
     static constexpr int kMaxDraft = kMaxWidth - 1; // 63 continuation tokens (Wide-64)
 
+    // Feature STRATA_SPEC_DYN_WIDTH (Ember F4): acceptance-rate-driven speculation width cap.
+    // Default off; when on, the width adapts to the suffix acceptance rate in {2, 4, 8}
+    // (with a cooldown to 2 on misses), avoiding wide drafts that mostly get rejected.
+    static bool dyn_width_enabled() noexcept {
+        static const bool on = strata::core::env_flag_is_1(std::getenv("STRATA_SPEC_DYN_WIDTH"));
+        return on;
+    }
+    int dyn_width_cap() const noexcept {
+        if (!dyn_width_enabled()) return kMaxWidth;
+        if (miss_cooldown_ > 0) return 2;
+        if (accept_ema_ >= 6) return 8;
+        if (accept_ema_ >= 4) return 4;
+        return 2;
+    }
+    bool width_allowed(int w) const noexcept { return !dyn_width_enabled() || w <= dyn_width_cap(); }
+    int verified_width(int avail_total, int max_width) const noexcept {
+        if (!dyn_width_enabled()) return adaptive_width(avail_total, max_width);
+        return adaptive_width(avail_total, std::min(max_width, dyn_width_cap()));
+    }
+
     // Reset history from prompt tokens only (populates Table A prompt index).
     void reset(const std::vector<int32_t>& prompt) {
         hist_.clear();
@@ -114,6 +137,7 @@ public:
         cursor_pos_ = -1;
         cursor_locked_ = false;
         miss_cooldown_ = 0;
+        accept_ema_ = 8;
         for (int32_t t : prompt) push_one(t, /*is_gen=*/false);
     }
 
@@ -136,6 +160,8 @@ public:
         } else {
             miss_cooldown_ = 2;
         }
+        // Feature STRATA_SPEC_DYN_WIDTH: EMA of acceptance (0..8) over ~4 rounds.
+        accept_ema_ = (accept_ema_ * 3 + (accepted >= 1 ? 8 : 0)) / 4;
     }
     void tick_dflash_round() noexcept {
         if (miss_cooldown_ > 0) --miss_cooldown_;
@@ -417,6 +443,7 @@ private:
     int cursor_pos_ = -1;
     bool cursor_locked_ = false;
     int miss_cooldown_ = 0;
+    int accept_ema_ = 8;  // fixed-point acceptance rate in [0, 8], 8 = optimistic start
 };
 
 } // namespace strata::glimmer

@@ -5218,7 +5218,8 @@ std::vector<int32_t> GlimmerEngine::generate(
             if (suffix_active && max_allowed_width >= 2) {
                 sp = impl_->suffix.peek_result(tok, std::min(64, max_allowed_width));
             }
-            if (sp.can_wide64() && rem_gen >= 32 && pos + 64 <= impl_->max_ctx && max_allowed_width >= 64) {
+            if (sp.can_wide64() && rem_gen >= 32 && pos + 64 <= impl_->max_ctx && max_allowed_width >= 64 &&
+                sp.width_allowed(64)) {
                 // Wide-64 linear suffix fast path (skips DFlash-2 draft; syncs DFlash-2 taps after verify).
                 draft_ids.resize(64u);
                 draft_ids[0] = tok;
@@ -5230,7 +5231,8 @@ std::vector<int32_t> GlimmerEngine::generate(
                 for (int i = copy_n; i < 63; ++i) draft_ids[static_cast<size_t>(1 + i)] = pad_tok;
                 from_suffix = true;
                 ++stats.suffix_rounds;
-            } else if (sp.can_wide32() && rem_gen >= 16 && pos + 32 <= impl_->max_ctx && max_allowed_width >= 32) {
+            } else if (sp.can_wide32() && rem_gen >= 16 && pos + 32 <= impl_->max_ctx && max_allowed_width >= 32 &&
+                       sp.width_allowed(32)) {
                 // Wide-32 linear suffix fast path (skips DFlash-2 draft; syncs DFlash-2 taps after verify).
                 draft_ids.resize(32u);
                 draft_ids[0] = tok;
@@ -5243,7 +5245,7 @@ std::vector<int32_t> GlimmerEngine::generate(
                 from_suffix = true;
                 ++stats.suffix_rounds;
             } else if (sp.has_draft()) {
-                const int w_suf = SuffixDrafter::adaptive_width(
+                const int w_suf = sp.verified_width(
                     1 + sp.draft_len, std::min(rem_ctx, impl_->model.df_cfg.block_size));
                 if (w_suf >= 4) {
                     draft_ids.resize(static_cast<size_t>(w_suf));
@@ -5346,12 +5348,14 @@ std::vector<int32_t> GlimmerEngine::generate(
                 sp = impl_->suffix.peek_result(tok, std::min(64, max_allowed_width));
             }
             int W = 0;
-            if (sp.can_wide64() && rem_gen >= 32 && pos + 64 <= impl_->max_ctx && max_allowed_width >= 64) {
+            if (sp.can_wide64() && rem_gen >= 32 && pos + 64 <= impl_->max_ctx && max_allowed_width >= 64 &&
+                sp.width_allowed(64)) {
                 W = 64;
-            } else if (sp.can_wide32() && rem_gen >= 16 && pos + 32 <= impl_->max_ctx && max_allowed_width >= 32) {
+            } else if (sp.can_wide32() && rem_gen >= 16 && pos + 32 <= impl_->max_ctx && max_allowed_width >= 32 &&
+                       sp.width_allowed(32)) {
                 W = 32;
             } else if (sp.has_draft()) {
-                W = SuffixDrafter::adaptive_width(1 + sp.draft_len, std::min(max_allowed_width, 16));
+                W = sp.verified_width(1 + sp.draft_len, std::min(max_allowed_width, 16));
             }
             if (W < 2) {
                 if (!emit_one_width1(/*capture_taps=*/false)) break;

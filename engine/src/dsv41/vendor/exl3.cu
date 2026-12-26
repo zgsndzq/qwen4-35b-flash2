@@ -20,9 +20,19 @@
 // below): this file's CUDA-core fallback was slower there (a V100 with EXL3-3.05bpw: decode 4.9 -> 4.4 tok/s).  The
 // prompt path below is this file's on every GPU.
 #include "../ds4_launch.h"   // strata_ds4_launch: <<<>>> on CUDA and HIP, a dispatch on Metal
+#include <cstdlib>
+#include "strata/core/env_flag.hpp"
 #if defined(STRATA_METAL)
 #include <ds4_metal_host.h>
 #endif
+
+// Feature: STRATA_EXL3_ZERO_SMEM (Ember zero-smem trellis K-loop + 2-stage register prefetch).
+// Host-only read; kernel bodies never touch the environment.  Default off: the routed path is
+// statement-for-statement identical to the upstream kernel when the flag is unset.
+inline bool exl3_zero_smem_enabled() {
+    static const bool on = strata::core::env_flag_is_1(std::getenv("STRATA_EXL3_ZERO_SMEM"));
+    return on;
+}
 #include "strata/dsv41/exl3.hpp"
 
 #include <cuda_fp16.h>
@@ -325,6 +335,39 @@ __device__ __forceinline__ void slice_frags(const uint32_t (&w)[Words<K>::R], ui
     }
 }
 
+// Feature STRATA_EXL3_ZERO_SMEM (Ember T1): K <= 3 has W = 8*K <= 24 words, i.e. one uint32 per
+// lane.  Gather the tile words with __shfl_sync instead of staging them through smem + two
+// __syncwarp() per slice.  The bit arithmetic is copied verbatim from frag8<K, cb> so the
+// decoded A-fragments are bit-identical; only the word transport changes.
+template <int K, int cb>
+__device__ __forceinline__ void slice_frags_zs(const uint32_t (&w)[Words<K>::R], int lane, uint32_t (&f)[4]) {
+    static_assert(K <= 3, "STRATA_EXL3_ZERO_SMEM shuffle path covers K <= 3 only");
+    constexpr int NW = 8 * K;
+    uint32_t s[8];
+    auto word_at = [&](int idx) -> uint32_t {
+        return __shfl_sync(0xffffffffu, w[0], idx % NW);
+    };
+    if constexpr (K == 1 || K == 2) {
+        constexpr int per = 32 / NW;
+        const int i1 = lane / per, i0 = (i1 + NW - 1) % NW;
+        const uint32_t b = fsh(word_at(i1), word_at(i0), (per - 1 - lane % per) * NW);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) s[j] = b >> ((7 - j) * K);
+    } else {   // K == 3
+        const int p = lane * 8;
+        const int b1 = (p + 257) * 3, b0 = b1 - 16, b2 = b1 + 21;
+        const int i0 = b0 >> 5, i2 = (b2 - 1) >> 5, s2 = ((i2 + 1) << 5) - b2;
+        const uint32_t a = word_at(i0), b = word_at(i2);
+        const uint32_t hi = fsh(b, a, s2), lo = fsh(b, a, s2 + 12);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            s[7 - j] = hi >> (3 * j);
+            s[3 - j] = lo >> (3 * j);
+        }
+    }
+    decode_states<cb>(s, f);
+}
+
 // the blocks an SM keeps of the block_gemv kernels (their registers), as measured on an RTX 3090 and an RTX 5060 Ti:
 // the routed experts four at K <= 4 (a token's 8 experts, 256 blocks, are one wave on 82 SMs), two at wider codes;
 // mv two, three at K > 4 on sm_80 .. sm_90 (sm_120 spills at the 80 registers that takes).  Before sm_80 (the CUDA
@@ -349,17 +392,18 @@ constexpr int kMinBlocksMv = 2;
 #define EXL3_BOUNDS(n) __launch_bounds__(kThreads, n)
 #endif
 
-// the shared memory of a block_gemv block
-template <int K>
+// the shared memory of a block_gemv block.  ZS = true (STRATA_EXL3_ZERO_SMEM) drops the
+// per-warp tile stage: K <= 3 fetches tile words by warp shuffle instead.
+template <int K, bool ZS = false>
 struct BlockSmem {
     __half xb[2 * kTok * kCols];       // two chunk buffers, kTok activations each
-    uint32_t stage[kWarps * 8 * K];    // a tile per warp (K != 4)
+    uint32_t stage[ZS ? 1 : kWarps * 8 * K];  // a tile per warp (K != 4); 1 dummy word when ZS
     float out[kTok * kCols];
 };
 
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __device__ void block_gemv(const uint32_t* __restrict__ tr, int ld, int tc0, int k0, int k1, const Xin& x,
-                           const uint16_t* __restrict__ suh, int nc, BlockSmem<K>& sm) {
+                           const uint16_t* __restrict__ suh, int nc, BlockSmem<K, ZS>& sm) {
     constexpr int W = Words<K>::W, R = Words<K>::R;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, g = lane >> 2, t = lane & 3;
     const size_t sstride = (size_t) ld * W;
@@ -389,7 +433,8 @@ __device__ void block_gemv(const uint32_t* __restrict__ tr, int ld, int tc0, int
 #pragma unroll
         for (int s = 0; s < 8; ++s) {
             uint32_t f[4];
-            slice_frags<K, cb>(wc[s], st, lane, f);
+            if constexpr (ZS) slice_frags_zs<K, cb>(wc[s], lane, f);
+            else slice_frags<K, cb>(wc[s], st, lane, f);
 #if defined(EXL3_TC)
             uint32_t b0 = 0u, b1 = 0u;
             if (g < nc) {
@@ -494,9 +539,9 @@ struct KBatch {
 // a launch's blocks: its jobs' (output block, input split) pairs, each for all of the job's nc activations at once
 // (block_gemv).  S > 1: the partial sums go to the scratch and the last block of an output block adds them up in split
 // order (deterministic) and runs the epilogue
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __global__ void EXL3_BOUNDS(kMinBlocksMv<K>) mv_kernel(const KBatch b) {
-    __shared__ __align__(16) BlockSmem<K> sm;
+    __shared__ __align__(16) BlockSmem<K, ZS> sm;
     __shared__ int last;
     int ji = 0;
     while ((int) blockIdx.x >= b.blk_end[ji]) ++ji;
@@ -513,7 +558,7 @@ __global__ void EXL3_BOUNDS(kMinBlocksMv<K>) mv_kernel(const KBatch b) {
         if (J.xf != nullptr) x.f = J.xf + warp * J.xf_cs;
         else x.q = (const Q81*) ((const uint8_t*) J.xq + warp * J.xq_cs);
     }
-    block_gemv<K, cb>(J.tr, J.ld, g * 8, k0, k1, x, J.suh, J.nc, sm);
+    block_gemv<K, cb, ZS>(J.tr, J.ld, g * 8, k0, k1, x, J.suh, J.nc, sm);
     const float* bias = J.bias != nullptr ? J.bias + g * kCols : nullptr;
     if (J.S == 1) {
         if (warp < J.nc)
@@ -603,9 +648,9 @@ __device__ __forceinline__ float combine(const float* plan_w, const float* p, in
 
 // grid (n_ff / 128, k, 2): expert blockIdx.y's gate (z 0, into h) or up (z 1, into u) for 128 h values; the pair's
 // second block to finish turns them into the clamped swiglu, in h
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __global__ void EXL3_BOUNDS(kMinBlocksX<K>) moe_gate_up_kernel(const KMoe a) {
-    __shared__ __align__(16) BlockSmem<K> sm;
+    __shared__ __align__(16) BlockSmem<K, ZS> sm;
     __shared__ int last;
     const int ei = blockIdx.y, g = blockIdx.x, r = blockIdx.z;
     const unsigned long long ptr = a.plan_ptr[ei];
@@ -615,7 +660,7 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) moe_gate_up_kernel(const KMoe a) {
     const int warp = threadIdx.x >> 5;
     Xin x;
     x.f = a.x;
-    block_gemv<K, cb>((const uint32_t*) (blob + a.tr[r]), a.n_ff / 16, g * 8, 0, a.n_embd, x,
+    block_gemv<K, cb, ZS>((const uint32_t*) (blob + a.tr[r]), a.n_ff / 16, g * 8, 0, a.n_embd, x,
                       (const uint16_t*) (blob + a.suh[r]), 1, sm);
     const size_t row = (size_t) ei * a.n_ff + g * kCols;
     if (warp == 0) block_out(sm.out, (const uint16_t*) (blob + a.svh[r]) + g * kCols, (r == 0 ? a.h : a.u) + row);
@@ -627,9 +672,9 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) moe_gate_up_kernel(const KMoe a) {
 
 // grid (n_embd / 128, k): expert blockIdx.y's down rows for 128 outputs; the last block of each output block adds
 // the experts up in plan order (as the engine's moe_down), then the CPU lane's part and the shared expert
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __global__ void EXL3_BOUNDS(kMinBlocksX<K>) moe_down_kernel(const KMoe a) {
-    __shared__ __align__(16) BlockSmem<K> sm;
+    __shared__ __align__(16) BlockSmem<K, ZS> sm;
     __shared__ int last;
     const int ei = blockIdx.y, g = blockIdx.x;
     const unsigned long long ptr = a.plan_ptr[ei];
@@ -640,7 +685,7 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) moe_down_kernel(const KMoe a) {
         const uint8_t* blob = (const uint8_t*) ptr;
         Xin x;
         x.f = a.h + (size_t) ei * a.n_ff;
-        block_gemv<K, cb>((const uint32_t*) (blob + a.tr[2]), a.n_embd / 16, g * 8, 0, a.n_ff, x,
+        block_gemv<K, cb, ZS>((const uint32_t*) (blob + a.tr[2]), a.n_embd / 16, g * 8, 0, a.n_ff, x,
                           (const uint16_t*) (blob + a.suh[2]), 1, sm);
         if (warp == 0) block_out(sm.out, (const uint16_t*) (blob + a.svh[2]) + g * kCols, part);
     } else if (threadIdx.x < kCols) {
@@ -691,9 +736,9 @@ struct KWin {
 
 // grid (n_ff / 128, groups at most, 2): group blockIdx.y's gate (z 0, into h) or up (z 1, into u) for 128 h values of
 // each of its entries, kTok entries a pass; the pair's second block to finish turns them into the clamped swiglu
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __global__ void EXL3_BOUNDS(kMinBlocksX<K>) win_gu_kernel(const KWin a) {
-    __shared__ __align__(16) BlockSmem<K> sm;
+    __shared__ __align__(16) BlockSmem<K, ZS> sm;
     __shared__ int last;
     const int grp = blockIdx.y, g = blockIdx.x, r = blockIdx.z;
     if (grp >= *a.n_groups) return;
@@ -705,7 +750,7 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) win_gu_kernel(const KWin a) {
         const int nc = min(kTok, m1 - mm);
         Xin x;
         if (warp < nc) x.f = a.x + (size_t) (a.grp_ent[mm + warp] >> 3) * a.x_stride;
-        block_gemv<K, cb>((const uint32_t*) (blob + a.tr[r]), a.n_ff / 16, g * 8, 0, a.n_embd, x,
+        block_gemv<K, cb, ZS>((const uint32_t*) (blob + a.tr[r]), a.n_ff / 16, g * 8, 0, a.n_embd, x,
                           (const uint16_t*) (blob + a.suh[r]), nc, sm);
         if (warp < nc)
             block_out(sm.out + warp * kCols, (const uint16_t*) (blob + a.svh[r]) + g * kCols,
@@ -721,9 +766,9 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) win_gu_kernel(const KWin a) {
 }
 
 // grid (n_embd / 128, groups at most): group blockIdx.y's down rows for 128 outputs of each entry into its part rows
-template <int K, int cb>
+template <int K, int cb, bool ZS = false>
 __global__ void EXL3_BOUNDS(kMinBlocksX<K>) win_down_kernel(const KWin a) {
-    __shared__ __align__(16) BlockSmem<K> sm;
+    __shared__ __align__(16) BlockSmem<K, ZS> sm;
     const int grp = blockIdx.y, g = blockIdx.x;
     if (grp >= *a.n_groups) return;
     const uint8_t* blob = (const uint8_t*) a.grp_ptr[grp];
@@ -733,7 +778,7 @@ __global__ void EXL3_BOUNDS(kMinBlocksX<K>) win_down_kernel(const KWin a) {
         const int nc = min(kTok, m1 - mm);
         Xin x;
         if (warp < nc) x.f = a.h + (size_t) a.grp_ent[mm + warp] * a.n_ff;
-        block_gemv<K, cb>((const uint32_t*) (blob + a.tr[2]), a.n_embd / 16, g * 8, 0, a.n_ff, x,
+        block_gemv<K, cb, ZS>((const uint32_t*) (blob + a.tr[2]), a.n_embd / 16, g * 8, 0, a.n_ff, x,
                           (const uint16_t*) (blob + a.suh[2]), nc, sm);
         if (warp < nc)
             block_out(sm.out + warp * kCols, (const uint16_t*) (blob + a.svh[2]) + g * kCols,
@@ -1159,27 +1204,59 @@ bool dispatch(int K, int cb, A&&... args) {
 #undef EXL3_CASE
 }
 
+// Feature STRATA_EXL3_ZERO_SMEM: host-side route to the ZS kernel variant for K <= 3.
 template <int K, int cb> struct RunMv {
-    static void run(const KBatch& b, int blocks, cudaStream_t s) { strata_ds4_launch(mv_kernel<K, cb>, blocks, kThreads, 0, s, b); }
+    static void run(const KBatch& b, int blocks, cudaStream_t s) {
+        if constexpr (K <= 3)
+            if (exl3_zero_smem_enabled()) {
+                strata_ds4_launch(mv_kernel<K, cb, true>, blocks, kThreads, 0, s, b);
+                return;
+            }
+        strata_ds4_launch(mv_kernel<K, cb, false>, blocks, kThreads, 0, s, b);
+    }
 };
 template <int K, int cb> struct RunWin {
     static void run(const KWin& a, int groups, cudaStream_t s) {
-        strata_ds4_launch(win_gu_kernel<K, cb>, dim3((unsigned) (a.n_ff / kCols), (unsigned) groups, 2u), kThreads, 0, s, a);
+        const dim3 grid((unsigned) (a.n_ff / kCols), (unsigned) groups, 2u);
+        if constexpr (K <= 3)
+            if (exl3_zero_smem_enabled()) {
+                strata_ds4_launch(win_gu_kernel<K, cb, true>, grid, kThreads, 0, s, a);
+                return;
+            }
+        strata_ds4_launch(win_gu_kernel<K, cb, false>, grid, kThreads, 0, s, a);
     }
 };
 template <int K, int cb> struct RunWinDown {
     static void run(const KWin& a, int groups, cudaStream_t s) {
-        strata_ds4_launch(win_down_kernel<K, cb>, dim3((unsigned) (a.n_embd / kCols), (unsigned) groups), kThreads, 0, s, a);
+        const dim3 grid((unsigned) (a.n_embd / kCols), (unsigned) groups);
+        if constexpr (K <= 3)
+            if (exl3_zero_smem_enabled()) {
+                strata_ds4_launch(win_down_kernel<K, cb, true>, grid, kThreads, 0, s, a);
+                return;
+            }
+        strata_ds4_launch(win_down_kernel<K, cb, false>, grid, kThreads, 0, s, a);
     }
 };
 template <int K, int cb> struct RunGU {
     static void run(const KMoe& a, cudaStream_t s) {
-        strata_ds4_launch(moe_gate_up_kernel<K, cb>, dim3((unsigned) (a.n_ff / kCols), (unsigned) a.k, 2u), kThreads, 0, s, a);
+        const dim3 grid((unsigned) (a.n_ff / kCols), (unsigned) a.k, 2u);
+        if constexpr (K <= 3)
+            if (exl3_zero_smem_enabled()) {
+                strata_ds4_launch(moe_gate_up_kernel<K, cb, true>, grid, kThreads, 0, s, a);
+                return;
+            }
+        strata_ds4_launch(moe_gate_up_kernel<K, cb, false>, grid, kThreads, 0, s, a);
     }
 };
 template <int K, int cb> struct RunDown {
     static void run(const KMoe& a, cudaStream_t s) {
-        strata_ds4_launch(moe_down_kernel<K, cb>, dim3((unsigned) (a.n_embd / kCols), (unsigned) a.k), kThreads, 0, s, a);
+        const dim3 grid((unsigned) (a.n_embd / kCols), (unsigned) a.k);
+        if constexpr (K <= 3)
+            if (exl3_zero_smem_enabled()) {
+                strata_ds4_launch(moe_down_kernel<K, cb, true>, grid, kThreads, 0, s, a);
+                return;
+            }
+        strata_ds4_launch(moe_down_kernel<K, cb, false>, grid, kThreads, 0, s, a);
     }
 };
 template <int K, int cb> struct RunRows {
