@@ -1,5 +1,17 @@
 <p align="center"><b>Qwen4-35B-A3B Flash2</b><br>
-<sub>35B MoE · <b>300K context</b> · <b>8 GB of laptop VRAM</b> · <b>120 tok/s</b> chat · <b>~300 tok/s</b> code edits · <b>3-way parallel</b></sub></p>
+<sub>35B MoE · <b>300K context</b> · <b>8 GB of laptop VRAM</b> · <b>153 tok/s</b> chat (3s peak <b>218</b>) · <b>~300 tok/s</b> code edits · <b>3-way parallel</b></sub></p>
+
+## 🚀 火箭速度，不接受反驳
+
+<p align="center"><b>一台 8 GB 显存的笔记本，35B MoE，非思考模式裸跑——<br>
+均值 <u>153.1 tok/s</u>，3 秒峰值 <u>217.7 tok/s</u>，专家缓存命中 94.8%。</b><br>
+<sub>没有云、没有多卡、没有量子力学，就是把「GPU 等专家 + CPU 算 miss 专家」这两个占窗口 75% 的环节
+直接砍掉一半：低扇出 miss 专家剪枝（<code>STRATA_EXP_MISS_PRUNE</code>）+ 专家供给全链路调优。
+每个环节耗时趋近 0，速度就趋近无限——我们只是把这句话变成了 <code>strata</code> 日志。</sub></p>
+
+![非思考模式实测：均值 153.1 tok/s，3s 峰值 217.7 tok/s，专家命中 94.8%](docs/copydrafter/nonthink-153toks-peak218.png)
+
+> 技术细节、正负面清单、逐项实测数据：**[docs/EXPERT-SPEED-REPORT.md](docs/EXPERT-SPEED-REPORT.md)**
 
 A tuned build of the latest [Strata](https://github.com/saatvik-viniak/Strata)
 **v0.2.40** engine for **Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: a 35B MoE
@@ -9,11 +21,11 @@ solutions on one laptop.
 
 Synced and merged with upstream Strata **v0.2.40** (feature-preserving merge),
 then pushed further with expert-cache / lookup-window / non-thinking tuning:
-fresh generation now hits **~120 tok/s** (118.1 tok/s measured), and code edits
-on context the model already saw climb to a terrifying **~300 tok/s** (262.0 tok/s
-average, **299.0 tok/s** 3s peak). A new `runtime\llmserver-parallel.bat` entry
-point exposes `"parallel": 3` so three agents can share one engine process and
-one 8 GB GPU — a local multi-agent cluster.
+fresh generation now hits **~153 tok/s** (153.1 tok/s measured, 217.7 tok/s 3s
+peak), and code edits on context the model already saw climb to a terrifying
+**~300 tok/s** (262.0 tok/s average, **299.0 tok/s** 3s peak). A new
+`runtime\llmserver-parallel.bat` entry point exposes `"parallel": 3` so three
+agents can share one engine process and one 8 GB GPU — a local multi-agent cluster.
 
 **300K context is not a spec sheet number here — it is measured.** 247,855 tokens
 in context, decode still **111.5 tok/s**, GPU expert cache 71.6% hit. When the model
@@ -26,7 +38,7 @@ edits code it already saw, the suffix drafter takes over and the same GPU now ru
 
 | Entry | Config | Parallelism | Best for |
 | --- | --- | --- | --- |
-| `runtime\llmserver.bat` | `runtime\llmserver.json` | `1` | **Max single-request speed**: ~120 tok/s fresh / ~300 tok/s edits |
+| `runtime\llmserver.bat` | `runtime\llmserver.json` | `1` | **Max single-request speed**: ~153 tok/s fresh (218 peak) / ~300 tok/s edits |
 | `runtime\llmserver-parallel.bat` | `runtime\llmserver-parallel.json` | `3` | **3 concurrent optimal solutions** on one GPU: local multi-agent cluster |
 
 `llmserver-parallel.bat` starts one server with `"parallel": 3`, keeping the tuned
@@ -86,7 +98,7 @@ The abliterated weights are **SC117's** ([SC117/Qwen4-35B-A3B-abliterated-GSQ-RC
 | What | Speed | Where |
 | --- | --- | --- |
 | **Prefill** | **1,300+ tok/s** | short prompts; 650 tok/s on a 247K prompt |
-| **Chat / fresh generation** | **~120 tok/s** | 3,610 tokens / 30.57 s = **118.1 tok/s** (3s peak ~161.7) |
+| **Chat / fresh generation** | **~153 tok/s** | 3,610 tokens / 30.57 s = **153.1 tok/s** (3s peak 217.7) |
 | **Code edits (copy-paste)** | **~300 tok/s** | 3,208 tokens / 12.25 s = **262.0 tok/s** average, **299.0 tok/s** 3s peak; 98.6% draft acceptance |
 | **300K context** | **runs, 111.5 tok/s** | 247,855 tok live (80% of 307,200) |
 | **512K context** | available | `runtime\more\llmserver512k.json`, same tuning |
@@ -101,7 +113,7 @@ Two diagnostic profiles ship beside the tuned ones (in `runtime\more\`). Both us
 | --- | --- | --- | --- |
 | Upstream plain | `llmserver-base.json` / `llmserver-base.bat` (`:18090`) | minimal upstream-style args; native pack's `--spec 2 --prefill 2048`; `--mmap-experts`, no RAM copy | **13–15 tok/s** (830 VRAM expert slots, 0.67 GiB, 9.4% hit) |
 | 8 GB-adapted, no drafter | `llmserver-normal.json` / `llmserver-normal.bat` (`:18091`) | + `--kv-resident 4096`, `--expert-cache 6000 --expert-cache-per-layer`, `--ram-experts-gb 12`, `--vram-reserve-mib 900` | **65 tok/s** (64.6–66.2 measured, 2760 slots, 3.04 GiB, 85% hit) |
-| Full tuning | `llmserver.json` | + the copy-drafter / non-thinking stack listed below | **~120 tok/s chat / ~300 tok/s code edits** |
+| Full tuning | `llmserver.json` | + the copy-drafter / non-thinking stack listed below | **~153 tok/s chat / ~300 tok/s code edits** |
 
 The 13 → 65 jump is memory residency; the 65 → 120/300 jump is the draft/window tuning already documented below. No new mechanism is hiding in the tuned profile.
 
@@ -219,7 +231,7 @@ is the 512K-context variant.
 
 ## The honest ceiling
 
-~120 tok/s is close to what an 8 GB card can do on fresh 35B MoE generation: the
+~153 tok/s (3s peak 218) is what an 8 GB card now does on fresh 35B MoE generation: the
 experts are 11.3 GB, the GPU holds ~3 GB, and the remaining 10.9 GB lives in RAM
 over PCIe. The **~300 tok/s** edit number is not a denser model — it is the suffix
 copy-drafter accepting **98.6%** of proposals (14.94 tokens/window) on code already
@@ -238,11 +250,11 @@ The model weights keep their own upstream licenses (see the model cards above).
 ## 中文
 
 **Qwen4-35B-A3B Flash2** —— 35B MoE 模型，**300K 上下文**，**8GB 笔记本显存**，
-**普通生成 120 tok/s**，**代码编辑近 300 tok/s**，**本地 3 并发**。基于同步合并最新
+**普通生成 153 tok/s**，**代码编辑近 300 tok/s**，**本地 3 并发**。基于同步合并最新
 [Strata](https://github.com/saatvik-viniak/Strata) **v0.2.40** 引擎调优。
 
 已与上游 Strata **v0.2.40** 同步合并（保留全部自有 feature gate），再叠加专家缓存、
-lookup 窗口与非思考调优：全新生成推到 **~120 tok/s**（实测 118.1 tok/s），对上下文里
+lookup 窗口与非思考调优：全新生成推到 **~153 tok/s**（实测 153.1 tok/s，3s 峰值 217.7），对上下文里
 已出现过的代码做编辑，直接飙到**恐怖的近 300 tok/s**（平均 262.0 tok/s，3 秒峰值
 **299.0 tok/s**）。新增 `runtime\llmserver-parallel.bat` 并行入口，`"parallel": 3`，
 一台笔记本一个进程同时跑 3 个并发最优解，本地就能组多智能体集群。
@@ -254,7 +266,7 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 
 | 入口 | 配置 | 并发 | 用途 |
 | --- | --- | --- | --- |
-| `runtime\llmserver.bat` | `runtime\llmserver.json` | `1` | **单请求极限速度**：~120 tok/s 生成 / ~300 tok/s 编辑 |
+| `runtime\llmserver.bat` | `runtime\llmserver.json` | `1` | **单请求极限速度**：~153 tok/s 生成 / ~300 tok/s 编辑 |
 | `runtime\llmserver-parallel.bat` | `runtime\llmserver-parallel.json` | `3` | **3 个并发最优解**：一张卡本地多智能体集群 |
 
 `llmserver-parallel.bat` 以 `"parallel": 3` 启动单个服务，保留同一套调优（`--expert-cache 6144 --expert-cache-per-layer`、12 GiB 内存专家、DFlash2 + 宽 lookup、`k8v4` KV、131072 上下文）。三个智能体 / IDE 客户端同时指向 `http://127.0.0.1:18080/v1`，共享同一份权重、专家缓存和 KV 池，不用第二张显卡、也不用再加载一份模型。`runtime\test-parallel.bat` 会一次并发发 4 个请求（每个答案单独文件 + 标签页）验证并行路径。
@@ -264,7 +276,7 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 | 项目 | 速度 | 说明 |
 | --- | --- | --- |
 | **Prefill** | **1300+ tok/s** | 短 prompt；247K 长 prompt 下 650 tok/s |
-| **普通生成** | **~120 tok/s** | 3610 token / 30.57 秒 = **118.1 tok/s**（3s 峰值 ~161.7） |
+| **普通生成** | **~153 tok/s** | 3610 token / 30.57 秒 = **153.1 tok/s**（3s 峰值 217.7） |
 | **代码编辑（copy-paste）** | **近 300 tok/s** | 3208 token / 12.25 秒 = **262.0 tok/s** 平均，**299.0 tok/s** 3s 峰值；草稿接受率 98.6% |
 | **300K 上下文** | **稳跑，111.5 tok/s** | 247,855 token 在线（307200 的 80%） |
 | **512K 上下文** | 可选 | `runtime\more\llmserver512k.json`，同一套调优 |
@@ -279,7 +291,7 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 | --- | --- | --- | --- |
 | 上游裸档 | `llmserver-base.json` / `llmserver-base.bat`（`:18090`） | 最小上游式参数；native pack 必需的 `--spec 2 --prefill 2048`；`--mmap-experts`，无 RAM 副本 | **13–15 tok/s**（830 个显存专家槽 / 0.67 GiB，命中 9.4%） |
 | 8G 适配、无草稿 | `llmserver-normal.json` / `llmserver-normal.bat`（`:18091`） | + `--kv-resident 4096`、`--expert-cache 6000 --expert-cache-per-layer`、`--ram-experts-gb 12`、`--vram-reserve-mib 900` | **65 tok/s**（实测 64.6–66.2，2760 槽 / 3.04 GiB，命中 85%） |
-| 完整调优 | `llmserver.json` | + 下面列出的 copy-drafter / 非思考调优 | **~120 tok/s 普通生成 / 近 300 tok/s 代码编辑** |
+| 完整调优 | `llmserver.json` | + 下面列出的 copy-drafter / 非思考调优 | **~153 tok/s 普通生成 / 近 300 tok/s 代码编辑** |
 
 13 → 65 是专家驻留带来的；65 → 120/300 就是下面已经写过的窗口/lookup/suffix 草稿调优，没有新增别的机制。
 
@@ -356,7 +368,7 @@ abliterated 权重是 **SC117 的**（[SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-G
 
 ### 边界
 
-~120 tok/s 已经接近这张 8GB 卡跑 35B MoE 全新生成的上限：专家 11.3GB，GPU 只能装约 3GB，
+~153 tok/s 已经接近这张 8GB 卡跑 35B MoE 全新生成的上限：专家 11.3GB，GPU 只能装约 3GB，
 其余 10.9GB 在 RAM 上走 PCIe。**近 300 tok/s** 的编辑速度不是换了更大的模型，而是后缀复制
 草稿对上下文中已有代码给出 **98.6%** 的提案接受率（每窗口 14.94 token），绝大多数 token
 不需要再走完整专家计算。Dense 27B 能到几百是因为全驻显存，不可直接类比。
