@@ -145,3 +145,4 @@ config-backup-*/
 
 # one-prompt smoke output of runtime/render_html.py
 /runtime/out/
+/promo/
