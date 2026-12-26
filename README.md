@@ -22,12 +22,12 @@
 Weights (SuperLogic on HF): [Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) · [MTP variant](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) · [Swift](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF) · [abliterated](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF)
 
 A tuned build of the latest [Strata](https://github.com/saatvik-viniak/Strata)
-**v0.2.40** engine for **Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: a 35B MoE
+**v0.2.44** engine for **Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: a 35B MoE
 model, 300K context, 8 GB of VRAM, a copy-paste drafter that reads code straight
 out of your context, and a **parallel launcher** that runs 3 concurrent optimal
 solutions on one laptop.
 
-Synced and merged with upstream Strata **v0.2.40** (feature-preserving merge),
+Synced and merged with upstream Strata **v0.2.44** (feature-preserving merge),
 then pushed further with expert-cache / lookup-window / non-thinking tuning:
 fresh generation now hits **~153 tok/s** (153.1 tok/s measured, 217.7 tok/s 3s
 peak), and code edits on context the model already saw climb to a terrifying
@@ -151,7 +151,7 @@ proof the context is real and the output is not degraded:
 | 5 | **Per-layer expert slots** | `--expert-cache-per-layer` | Hit rate **46% → 82%** |
 | 6 | **All experts in RAM** | `--ram-experts-gb 12` | 11.3 GiB covered → **0 file reads** on a request |
 | 7 | **~900 MiB VRAM kept free** | `--vram-reserve-mib 900` | 0 MiB free makes WDDM page; spare VRAM beats spare slots |
-| 8 | **Synced / merged Strata v0.2.40** | upstream-niko `v0.2.40` feature-preserving merge | Latest engine + serve fixes, with our feature gates intact |
+| 8 | **Synced / merged Strata v0.2.44** | upstream-niko `v0.2.44` feature-preserving merge | Latest engine + serve fixes, with our feature gates intact |
 | 9 | **Skip DFlash2 on exact matches** | `STRATA_DF2_LOOKUP_SKIP=6` | ≥6-token matches skip DFlash2 drafting and the first-token veto |
 | 10 | **Adaptive overlap** | `STRATA_ADAPT_LAG=1`, `STRATA_ADAPT_OVERLAP=1`, `STRATA_ADAPT_OVERLAP_RESIDENT=1` | Window time **32.7 → 25.8 ms**, hit rate up to 91.9% |
 | 11 | **Direct PLE I/O** | `--ple-io direct --ple-row-cache 2097152 --ple-inflight 512` | Async I/O + keepalive eliminates the 21 GiB n-gram table's page-fault stutter |
@@ -259,9 +259,9 @@ The model weights keep their own upstream licenses (see the model cards above).
 
 **Qwen4-35B-A3B Flash2** —— 35B MoE 模型，**300K 上下文**，**8GB 笔记本显存**，
 **普通生成 153 tok/s**，**代码编辑近 300 tok/s**，**本地 3 并发**。基于同步合并最新
-[Strata](https://github.com/saatvik-viniak/Strata) **v0.2.40** 引擎调优。
+[Strata](https://github.com/saatvik-viniak/Strata) **v0.2.44** 引擎调优。
 
-已与上游 Strata **v0.2.40** 同步合并（保留全部自有 feature gate），再叠加专家缓存、
+已与上游 Strata **v0.2.44** 同步合并（保留全部自有 feature gate），再叠加专家缓存、
 lookup 窗口与非思考调优：全新生成推到 **~153 tok/s**（实测 153.1 tok/s，3s 峰值 217.7），对上下文里
 已出现过的代码做编辑，直接飙到**恐怖的近 300 tok/s**（平均 262.0 tok/s，3 秒峰值
 **299.0 tok/s**）。新增 `runtime\llmserver-parallel.bat` 并行入口，`"parallel": 3`，
@@ -316,7 +316,7 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 | 5 | **专家槽按层均分** | `--expert-cache-per-layer` | 命中率 **46% → 82%** |
 | 6 | **卡外专家全部驻留** | `--ram-experts-gb 12` | 覆盖 11.3 GiB → 单请求 **0 次读盘** |
 | 7 | **显存留 ~900 MiB** | `--vram-reserve-mib 900` | 0 空闲会触发 WDDM 换页；余量比槽数更值钱 |
-| 8 | **同步合并 Strata v0.2.40** | upstream-niko `v0.2.40` 保特性合并 | 最新引擎与 serve 修复，自有 feature gate 全保留 |
+| 8 | **同步合并 Strata v0.2.44** | upstream-niko `v0.2.44` 保特性合并 | 最新引擎与 serve 修复，自有 feature gate 全保留 |
 | 9 | **精确匹配跳过 DFlash2** | `STRATA_DF2_LOOKUP_SKIP=6` | ≥6 token 精确匹配直接跳过草稿器和首 token 否决 |
 | 10 | **自适应 overlap** | `STRATA_ADAPT_LAG=1`、`STRATA_ADAPT_OVERLAP=1`、`STRATA_ADAPT_OVERLAP_RESIDENT=1` | 窗口耗时 **32.7 → 25.8 ms**，命中率最高 91.9% |
 | 11 | **PLE direct I/O** | `--ple-io direct --ple-row-cache 2097152 --ple-inflight 512` | 异步 I/O + keepalive，消除 21 GiB n-gram 表的缺页卡顿 |
@@ -386,3 +386,7 @@ abliterated 权重是 **SC117 的**（[SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-G
 
 仓库代码采用 **MIT + NO CLAUDE（MITNC-1.0）**，见 [LICENSE](LICENSE)：除第 2 条定义的
 Excluded Party 外，所有人享有 MIT 式许可；模型权重仍沿用各自上游协议（见上文模型卡）。
+
+---
+
+Upstream Strata v0.2.44 original README is archived verbatim in [`README-UPSTREAM.md`](README-UPSTREAM.md).
