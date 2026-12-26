@@ -157,6 +157,12 @@ proof the context is real and the output is not degraded:
 | 11 | **Direct PLE I/O** | `--ple-io direct --ple-row-cache 2097152 --ple-inflight 512` | Async I/O + keepalive eliminates the 21 GiB n-gram table's page-fault stutter |
 | 12 | **Non-thinking + copy-friendly sampling** | `reasoning_effort: "off"`, `presence_penalty: 0.0`, `--conversation-cache-mib 0` | Removes thinking overhead and stops penalty / SSD parking from killing copy-drafter acceptance — the leap to **~300 tok/s** on edits |
 
+### v0.2.44.1 (2026-12-26) — expert-path update
+
+- **Prefill 1651.1 tok/s** (51,944 tokens at 117,770-token context, 89% of 131K); decode **85.6 tok/s** (523 tokens), expert cache **94.5% hit**.
+- **Context-aware speed**: with in-context code, **253.0 tok/s avg / 274.7 tok/s 3s peak**; fresh no-context generation ~**150 tok/s** avg.
+- **Two new expert switches** (runtime env, no rebuild): `STRATA_EXP_MISS_PRUNE=1` + `RANK=0` skips low-fanout CPU misses, `STRATA_IQ512_FUSED_MAX=3` fuses Zen4 2–3-token IQ3 GU. CPU experts **31.06 → 10.22 ms/window**, total window **67.61 → 48.04 ms**.
+
 Dead ends, measured: **int8 K/V** runs decode **2× slower** (dequant on every step,
 37.5 vs 91.8 tok/s); **`--kv-grow`** is off on Windows (no VMM); a 128K profile with
 `--prefill auto` picks 8192-token chunks and dies in
@@ -321,6 +327,12 @@ GPU 专家命中 71.6%；遇到模型已经看过的代码，后缀草稿接管�
 | 10 | **自适应 overlap** | `STRATA_ADAPT_LAG=1`、`STRATA_ADAPT_OVERLAP=1`、`STRATA_ADAPT_OVERLAP_RESIDENT=1` | 窗口耗时 **32.7 → 25.8 ms**，命中率最高 91.9% |
 | 11 | **PLE direct I/O** | `--ple-io direct --ple-row-cache 2097152 --ple-inflight 512` | 异步 I/O + keepalive，消除 21 GiB n-gram 表的缺页卡顿 |
 | 12 | **非思考 + 复制友好采样** | `reasoning_effort: "off"`、`presence_penalty: 0.0`、`--conversation-cache-mib 0` | 去掉思考开销，避免惩罚项和 SSD 停放破坏复制草稿接受率——编辑冲到**近 300 tok/s** 的关键 |
+
+### v0.2.44.1（2026-12-26）——专家路径更新
+
+- **Prefill 1651.1 tok/s**（51,944 token，上下文 117,770 / 131K 的 89%）；decode **85.6 tok/s**（523 token），专家缓存命中 **94.5%**。
+- **上下文相关的速度**：有上下文可复用时 **253.0 tok/s avg / 274.7 tok/s 3s 峰值**；无上下文全新生成平均 **~150 tok/s**。
+- **本次两个新专家开关**（纯运行期 env，无需编译）：`STRATA_EXP_MISS_PRUNE=1` + `RANK=0` 跳过低扇出 CPU miss，`STRATA_IQ512_FUSED_MAX=3` 融合 Zen4 2~3 token IQ3 GU。CPU 专家 **31.06 → 10.22 ms/窗口**，总窗口 **67.61 → 48.04 ms**。
 
 实测过的死路：**int8 KV** decode 慢一倍（每步反量化，37.5 vs 91.8 tok/s）；
 **`--kv-grow`** 在 Windows 上不生效（无 VMM）；128K 配置配 `--prefill auto` 会挑 8192
