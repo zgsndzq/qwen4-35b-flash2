@@ -13,6 +13,14 @@
 
 > 技术细节、正负面清单、逐项实测数据：**[docs/EXPERT-SPEED-REPORT.md](docs/EXPERT-SPEED-REPORT.md)**
 
+## Try it in 3 steps (Windows, NVIDIA 8 GB+)
+
+1. **Download** the weights from Hugging Face (see model cards below) into `models/`
+2. **Grab the latest Windows zip** from [Releases](https://github.com/zgsndzq/qwen4-35b-flash2/releases) — engine, CUDA DLLs, server and configs included, no build needed
+3. **Double-click `runtime\llmserver.bat`** — OpenAI-compatible API at `http://127.0.0.1:18080/v1` (works with OpenWebUI / any OpenAI client out of the box)
+
+Weights (SuperLogic on HF): [Qwen4-35B-A3B-Dflash2-GGUF](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-Dflash2-GGUF) · [MTP variant](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-GGUF-Flash2) · [Swift](https://huggingface.co/SuperLogic/Swift-Qwen4-35B-A3B-Dflash2-GGUF) · [abliterated](https://huggingface.co/SuperLogic/Qwen4-35B-A3B-abliterated-Dflash2-GGUF)
+
 A tuned build of the latest [Strata](https://github.com/saatvik-viniak/Strata)
 **v0.2.40** engine for **Qwen4-35B-A3B (GSQ-RCO IQ3_XXS, trunk-40)**: a 35B MoE
 model, 300K context, 8 GB of VRAM, a copy-paste drafter that reads code straight
