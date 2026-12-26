@@ -1,0 +1,23 @@
+{
+  "_note": "RUNTIME opt-in switches for THIS machine (sm_89 / DFlash2). These are read by the engine via getenv; unset = upstream behaviour. Compile-time features live in qwen4/features.ini. Values here merge into llmserver.json's env; a key set in llmserver.json env wins. Parallel profile: solo-only ADAPT_OVERLAP/LAG trio removed (batch paths are not lagged).",
+  "STRATA_RESIDENT_HEADROOM_GIB": "1",
+  "STRATA_RESIDENT_PIN": "0",
+  "STRATA_SLOT_SLIM": "1",
+  "STRATA_SM89_PERF": "1",
+  "STRATA_HC_SOA128": "1",
+  "STRATA_GDN_PIPE_T8": "1",
+  "STRATA_NATIVE_DENSE_ARENA": "1",
+  "STRATA_DF2_KV_FUSE": "1",
+  "STRATA_DF2_ATTN_SPLIT": "1",
+  "STRATA_DF2_OVERLAP_CTX": "1",
+  "STRATA_DF2_LOOKUP_SKIP": "6",
+  "QWEN4_SUFFIX_MIN_MATCH": "4",
+  "QWEN4_SUFFIX_MAX_MATCH": "24",
+  "QWEN4_DRAFT_BUCKETS": "5",
+  "STRATA_EXL3_ZERO_SMEM": "0",
+  "STRATA_SPEC_DYN_WIDTH": "0",
+  "STRATA_EXP_GEN_CACHE": "0",
+  "STRATA_EXP_MISS_PRUNE": "1",
+  "STRATA_EXP_MISS_PRUNE_RANK": "0",
+  "STRATA_IQ512_FUSED_MAX": "3"
+}
