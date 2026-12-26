@@ -1,14 +1,12 @@
 {
   "model_config": "llmserver-model.json",
   "features": "llmserver-features.json",
-
   "exe": "bin/strata.exe",
   "cwd": "E:\\qwen4\\src",
   "port": 18080,
   "drafting": "dflash2",
   "parallel": 3,
   "vram_elastic": false,
-
   "reasoning_effort": "low",
   "reasoning_budget_tokens": 4096,
   "sampling": {
@@ -18,18 +16,15 @@
     "min_p": 0.01,
     "presence_penalty": 0.0
   },
-
   "env": {
     "CUDA_VISIBLE_DEVICES": "0"
   },
-
   "user_args": [
     "--draft-conf",
     "0.35",
     "--spec",
     "16"
   ],
-
   "args": [
     "--ple-io",
     "mmap",
@@ -38,9 +33,9 @@
     "--kv-resident",
     "4096",
     "--max-context",
-    "131072",
+    "98304",
     "--vram-reserve-mib",
-    "400",
+    "912",
     "--expert-cache",
     "6144",
     "--expert-cache-per-layer",
@@ -64,7 +59,6 @@
     "4,8,12,16",
     "--vision"
   ],
-
   "vision": {
     "exe": "bin/strata-vision.exe",
     "gpu": false,
