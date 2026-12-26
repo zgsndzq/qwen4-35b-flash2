@@ -52,6 +52,7 @@
 #endif
 #include "strata/core/watchdog_limits.hpp"
 #include "strata/core/adapt_coverage_rules.hpp"
+#include "strata/core/gen_expert_policy.hpp"   // Feature STRATA_EXP_GEN_CACHE
 #include "strata/core/low_vram_rules.hpp"
 #include "strata/core/cpu_moe_pool.hpp"
 #include "strata/core/kqp_switches.hpp"
@@ -20381,12 +20382,24 @@ int main(int argc, char** argv) {
         // --pipeline-windows: set while the tier adapts beside windows in flight (see its use in adapt)
         std::function<void()> adapt_fence;
         int64_t adapt_nswaps = 0;   // the blocking tier's swaps chosen, cumulative (the decode timing line's swaps/window)
+        // Feature STRATA_EXP_GEN_CACHE: generational expert working set (young/cold + old/slow-decay + major GC).
+        std::unique_ptr<strata::core::GenExpertPolicy> gen_policy;
+        int gen_round = 0;
+        if (strata::core::gen_expert_cache_enabled(::strata::program::RuntimeConfig::value("STRATA_EXP_GEN_CACHE"))) {
+            gen_policy = std::make_unique<strata::core::GenExpertPolicy>((size_t) g.n_layers * (size_t) g.n_expert);
+            std::fprintf(stderr, "strata serve: STRATA_EXP_GEN_CACHE=1 (generational expert working set)\n");
+        }
         // #6560: request thread owns drive.d.usage exclusively (no race with expert_pool_dispatch_multi's += 1.0f
         // under --pipeline-windows 2); snapshot + heat + decay run on the request thread before spawning adapt().
         auto snapshot_usage = [&]() -> std::vector<float> {
             std::vector<float> snap = drive.d.usage;
             for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) snap[i];
-            for (float& v : drive.d.usage) v *= o.adapt_decay;
+            if (gen_policy) {
+                gen_policy->score_round(snap, ++gen_round);
+                std::fill(drive.d.usage.begin(), drive.d.usage.end(), 0.0f);
+            } else {
+                for (float& v : drive.d.usage) v *= o.adapt_decay;
+            }
             return snap;
         };
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
@@ -38409,9 +38422,18 @@ int main(int argc, char** argv) {
             // GPU commits and drafts; it touches only the residency tables, which nothing reads until the next window
             std::thread adapt_thr;
             bool adapt_ok = true;
+            std::unique_ptr<strata::core::GenExpertPolicy> gen_policy;
+            int gen_round = 0;
+            if (strata::core::gen_expert_cache_enabled(::strata::program::RuntimeConfig::value("STRATA_EXP_GEN_CACHE")))
+                gen_policy = std::make_unique<strata::core::GenExpertPolicy>((size_t) g.n_layers * (size_t) g.n_expert);
             if (!drive.d.usage.empty() && pending.empty() && ((rounds + 1) % o.adapt_iv(rounds)) == 0) {
                 std::vector<float> usnap = drive.d.usage;
-                for (float& v : drive.d.usage) v *= o.adapt_decay;
+                if (gen_policy) {
+                    gen_policy->score_round(usnap, ++gen_round);
+                    std::fill(drive.d.usage.begin(), drive.d.usage.end(), 0.0f);
+                } else {
+                    for (float& v : drive.d.usage) v *= o.adapt_decay;
+                }
                 adapt_thr = std::thread([&, u = std::move(usnap)] { strata::platform::name_this_thread("strata-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(u); });
             }
             strata::core::progress_at("spec loop: commit", (int64_t) T);

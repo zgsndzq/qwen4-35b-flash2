@@ -5880,6 +5880,37 @@ int tail_skip_rank() {
 }
 void set_tail_skip_rank(int r) { g_tail_skip_rank.store(r > 0 && r < 10 ? r : 0, std::memory_order_relaxed); }
 
+// Feature STRATA_EXP_MISS_PRUNE=N (default 0 = off): skip a missed expert that only N (or fewer)
+// entries of a verify window route to.  Most misses serve 1-2 tokens of a 16-token window, yet each
+// one streams ~1.38 MiB of expert weights through the CPU pool (the 31 ms CPU-miss bottleneck).
+// Pruning low-fanout misses cuts CPU DRAM traffic and GPU-reach wait at the cost of a small router
+// approximation; -1 = disabled, 1..8 = prune misses with <= N routed entries.
+int miss_prune_rows() {
+    static const int v = [] {
+        const char* e = std::getenv("STRATA_EXP_MISS_PRUNE");
+        if (e == nullptr || e[0] == '\0') return 0;
+        char* end = nullptr;
+        long n = std::strtol(e, &end, 10);
+        if (end == e || *end != '\0' || n < 0 || n > 8) return 0;
+        return (int) n;
+    }();
+    return v;
+}
+
+// Minimum rank a pruned miss must have in every token that routed to it (1 = never prune a
+// top-1 miss; 0 = no rank protection).  Default 1 when STRATA_EXP_MISS_PRUNE is on.
+int miss_prune_rank_floor() {
+    static const int v = [] {
+        const char* e = std::getenv("STRATA_EXP_MISS_PRUNE_RANK");
+        if (e == nullptr || e[0] == '\0') return 1;
+        char* end = nullptr;
+        long n = std::strtol(e, &end, 10);
+        if (end == e || *end != '\0' || n < 0 || n > 8) return 1;
+        return (int) n;
+    }();
+    return v;
+}
+
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out, strata::kernels::cpu::NativeArithmetic arithmetic) {
     using namespace strata::kernels::cpu;
@@ -5991,6 +6022,25 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 ++d.tail_experts;
             }
         }
+        // Feature STRATA_EXP_MISS_PRUNE=N: prune missed experts with low fanout in this window
+        // (<= N routed entries).  Reuses the tail-skip path: kind = -2, no CPU compute, no PCIe.
+        const int prune_rows = miss_prune_rows();
+        const int prune_rank = miss_prune_rank_floor();
+        if (prune_rows > 0 && d.peer == nullptr && d.remote_count == 0) {
+            for (int q = 0; q < nd; ++q) {
+                if (skip_d[q]) continue;
+                const int32_t e = ids[distinct[q]];
+                if (e < 0 || e >= d.n_expert ||
+                    d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) continue;
+                int rows = 0, minr = 99;
+                for (int64_t i = 0; i < n; ++i)
+                    if (first_of[i] == distinct[q]) { ++rows; minr = std::min(minr, (int) (i % k)); }
+                if (rows > prune_rows || minr < prune_rank) continue;
+                skip_d[q] = true;
+                --nmiss;
+                ++d.tail_experts;
+            }
+        }
         // STRATA_ROUTE_DUMP=<file> (bench only, off by default): one text line per layer-window, "layer n_tok nd nmiss | e:rows:res ..." in routing
         // order (res 1 = resident in the GPU cache, 0 = a miss the CPU computes unless the PCIe share takes it, 2 = tail-skipped), for replaying placement
         // policies offline on the routing the engine really produced (round 0216 P3.1).
@@ -6022,7 +6072,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         // into a slot as they are fetched (ExpertDispatch::fetch_admit)
         const bool fetch_on = m > 0 && d.fetch_can(d.layers);
         // Reject incompatible dispatch before publishing any groups to the GPU.
-        if (reference && (tail_rank || !pcie_ok || d.pcie_num != 256 || d.pcie_model.on || m != nmiss ||
+        if (reference && (tail_rank || prune_rows > 0 || !pcie_ok || d.pcie_num != 256 || d.pcie_model.on || m != nmiss ||
                           d.peer || d.remote_count || d.fs || d.fetch_admit || fetch_on)) {
             d.failed = true;
             d.fail = "reference placement requires a static full PCIe share";
