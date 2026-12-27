@@ -792,6 +792,26 @@ void ExpertCache::layer_slot_range(int64_t layer, int64_t& lo, int64_t& hi) cons
     lo = 0;
     hi = 0;
     if (n_layers_ <= 0 || slots_ <= 0 || layer < 0 || layer >= n_layers_) return;
+    // P4: optional weighted shares (STRATA_LAYER_SLOT_WEIGHTS); empty / invalid falls back to equal ranges.
+    if ((int64_t) layer_weights_.size() == n_layers_) {
+        double total = 0.0;
+        bool ok = true;
+        for (double w : layer_weights_) {
+            if (!(w > 0.0) || !std::isfinite(w)) { ok = false; break; }
+            total += w;
+        }
+        if (ok && total > 0.0) {
+            auto cut = [&](int64_t l) -> int64_t {
+                double p = 0.0;
+                for (int64_t i = 0; i < l; ++i) p += layer_weights_[(size_t) i];
+                return (int64_t) (p / total * (double) slots_ + 0.5);
+            };
+            lo = layer == 0 ? 0 : cut(layer);
+            hi = layer == n_layers_ - 1 ? slots_ : cut(layer + 1);
+            if (hi < lo) hi = lo;
+            return;
+        }
+    }
     const int64_t q = slots_ / n_layers_;
     lo = layer * q;
     hi = (layer == n_layers_ - 1) ? slots_ : (layer + 1) * q;

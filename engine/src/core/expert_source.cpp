@@ -4483,6 +4483,32 @@ bool FileExpertSource::pin_cache_complement(
                          (long long) budget_lent, (long long) budget_lendable, (double) (at - at0) / 1073741824.0,
                          (double) (budget_bytes - at0) / 1073741824.0);
         }
+        // STRATA_RESIDENT_FULL_RAM=1 (P3.2): keep a RAM copy of the GPU cache's core pairs too, so every expert has
+        // a host copy and an adaptive swap needs no exchange (no D2H, no commit_exchanges).  Only what the budget
+        // has left is kept; the rest keep the file fallback.  Off: the upstream complement-only behaviour.
+        static const bool full_ram = [] {
+            const char* v = std::getenv("STRATA_RESIDENT_FULL_RAM");
+            return v != nullptr && v[0] == '1';
+        }();
+        if (full_ram) {
+            int64_t full_extra = 0;
+            uint64_t full_extra_bytes = 0;
+            for (size_t i = 0; i < primary_gpu_pairs.size(); ++i) {
+                const auto& pr = primary_gpu_pairs[i];
+                const size_t idx = (size_t) pr.first * (size_t) n_expert_ + (size_t) pr.second;
+                if (ranked[idx] != kNoComplement) continue;
+                const uint64_t b = layer_blob_bytes_[(size_t) pr.first];
+                if (b > budget_bytes - at) break;
+                ranked[idx] = at;
+                at += b;
+                full_extra_bytes += b;
+                ++full_extra;
+            }
+            if (full_extra > 0)
+                std::fprintf(stderr, "FileExpertSource: full RAM copy: +%lld GPU-cache experts in RAM (%.2f GiB); "
+                                     "adaptive swaps become copy-in only (no D2H)\n",
+                             (long long) full_extra, (double) full_extra_bytes / 1073741824.0);
+        }
         offsets.swap(ranked);
         bytes = at;
         lend_from_slot = -1;
@@ -6627,6 +6653,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (e >= 0 && e < d.n_expert) d.job_of[(size_t) e] = -1;
     }
     d.multi_misses += njobs;
+    if (d.layers >= 0 && d.layers < (int64_t) (sizeof(d.layer_misses) / sizeof(d.layer_misses[0])))
+        d.layer_misses[d.layers] += njobs;
     ++d.layers;
     d.experts += n_tok * k;
 }

@@ -3,6 +3,7 @@
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_fp8.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
+#include "strata/hkv/kv_nvme_store.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
 #include "conversation_trace.hpp"
@@ -31,6 +32,12 @@ struct Layout {
     int64_t cells, pooled_rows, page_size;
     size_t data, scales, pooled, value_data, value_scales;
 };
+bool hkv_kv_save(ConversationKv& image, const QsaState& st, const ModelGeometry& g, const Layout& l,
+                 std::string& error);
+bool hkv_kv_restore(const ConversationKv& image, const QsaState& st, const ModelGeometry& g, const Layout& l,
+                    int64_t upto, std::string& error);
+bool hkv_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, const Layout& lf,
+                 const Layout& lt, int64_t upto, std::string& error);
 
 bool sync_e12_shadow_quantize(const QsaState& st, int64_t rows, bool queued, std::string& error) {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
@@ -486,6 +493,7 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
     Layout l{};
     if (!layout(st, g, upto, index, l, error)) return false;
     if (!valid(st, l, upto, error)) return false;
+    if (st.kv_nvme != nullptr) return hkv_kv_save(image, st, g, l, error);
     if (st.kv_ring_cells > 0 && upto > st.kv_ring_cells) unchanged_tokens = 0;
     if (unchanged_tokens < 0 || unchanged_tokens > upto || unchanged_tokens > image.cells) {
         error = "conversation snapshot: invalid unchanged prefix";
@@ -756,6 +764,232 @@ bool copy_residency(const QsaState& from, const QsaState& to, const ModelGeometr
     copied = true;
     return true;
 }
+
+// ---- HKV v0.2: K/V images of a state whose host copy is a bounded ring + NVMe archive ----
+struct HkvPageGeom {
+    int64_t page_size = 0, codes = 0, scales = 0, vbytes = 0;
+};
+
+bool hkv_page_geom(const ModelGeometry& g, HkvPageGeom& hg) {
+    const auto s = strata::kernels::qsa_real_shapes();
+    hg.page_size = s.page_size;
+    hg.codes = s.page_size * g.n_head_kv * g.head_dim;
+    hg.scales = s.page_size * g.n_head_kv * (g.head_dim / 64) * 2;
+    hg.vbytes = s.page_size * g.n_head_kv * strata::kernels::kv_q4_bytes_per_head((int) g.head_dim);
+    return hg.page_size > 0 && hg.codes > 0 && hg.scales > 0 && hg.vbytes > 0;
+}
+
+bool hkv_layout_matches(const Layout& l, const HkvPageGeom& hg, std::string& error) {
+    const int64_t n_pages = l.cells / l.page_size;
+    if (l.page_size != hg.page_size || l.data != (size_t) (n_pages * hg.codes) ||
+        l.scales != (size_t) (n_pages * hg.scales) || l.value_data != (size_t) (n_pages * hg.vbytes) ||
+        l.value_scales != 0) {
+        error = "conversation snapshot: HKV K/V layout mismatch";
+        return false;
+    }
+    return true;
+}
+
+bool buf_write(ConversationBuffer& b, size_t off, const uint8_t* src, size_t n) {
+    return b.visit(off, n, [&](uint8_t* p, size_t m, size_t at) {
+        std::memcpy(p, src + (at - off), m);
+        return true;
+    });
+}
+
+bool buf_read(const ConversationBuffer& b, size_t off, uint8_t* dst, size_t n) {
+    return b.visit(off, n, [&](const uint8_t* p, size_t m, size_t at) {
+        std::memcpy(dst + (at - off), p, m);
+        return true;
+    });
+}
+
+// Save pages [0, ceil(upto / page_size)) of a ring state's K8V4 host copy into the image buffers.
+bool hkv_kv_save(ConversationKv& image, const QsaState& st, const ModelGeometry& g, const Layout& l,
+                 std::string& error) {
+    HkvPageGeom hg;
+    if (!st.kv_hybrid || !hkv_page_geom(g, hg) || !hkv_layout_matches(l, hg, error)) return false;
+    const int64_t n_pages = l.cells / l.page_size;
+    image.pending.reset();
+    image.dev_tag = 0;
+    image.format = l.format;
+    image.cells = l.cells;
+    image.heads = g.n_head_kv;
+    image.head_dim = g.head_dim;
+    image.page_size = l.page_size;
+    image.pooled_rows = l.pooled_rows;
+    image.idx_dim = g.idx_key_dim;
+    if (cudaDeviceSynchronize() != cudaSuccess) {
+        error = "conversation snapshot: HKV save device sync failed";
+        return false;
+    }
+    image.k.resize(l.data);
+    image.v.resize(l.value_data);
+    image.k_scale.resize(l.scales);
+    image.v_scale.resize(l.value_scales);
+    image.pooled.resize(l.pooled);
+    auto& store = strata::hkv::KvNvmeStore::instance();
+    const int slot = st.kv_nvme->slot, layer = st.kv_nvme->layer;
+    constexpr int64_t kChunk = 64;
+    std::vector<uint8_t> tk, ts, tv;
+    for (int64_t b0 = 0; b0 < n_pages; b0 += kChunk) {
+        const int64_t n = std::min(kChunk, n_pages - b0);
+        tk.resize((size_t) (n * hg.codes));
+        ts.resize((size_t) (n * hg.scales));
+        tv.resize((size_t) (n * hg.vbytes));
+        if (!store.read_pages(slot, layer, b0, n, tk.data(), ts.data(), tv.data())) {
+            error = "conversation snapshot: HKV archive read failed";
+            return false;
+        }
+        if (!buf_write(image.k, (size_t) (b0 * hg.codes), tk.data(), tk.size()) ||
+            !buf_write(image.k_scale, (size_t) (b0 * hg.scales), ts.data(), ts.size()) ||
+            !buf_write(image.v, (size_t) (b0 * hg.vbytes), tv.data(), tv.size())) {
+            error = "conversation snapshot: HKV image write failed";
+            return false;
+        }
+    }
+    if (l.pooled > 0 && !image.pooled.visit(0, l.pooled, [&](uint8_t* p, size_t n, size_t at) {
+            return transfer(p, reinterpret_cast<const uint8_t*>(st.idx_pooled) + at, n, error);
+        })) return false;
+    return true;
+}
+
+// Restore an image into a ring state: full pages go to the archive, the partial page to its ring slot.
+bool hkv_kv_restore(const ConversationKv& image, const QsaState& st, const ModelGeometry& g, const Layout& l,
+                    int64_t upto, std::string& error) {
+    HkvPageGeom hg;
+    if (!st.kv_hybrid || !hkv_page_geom(g, hg) || !hkv_layout_matches(l, hg, error)) return false;
+    if (cudaDeviceSynchronize() != cudaSuccess) {
+        error = "conversation snapshot: HKV restore device sync failed";
+        return false;
+    }
+    auto& store = strata::hkv::KvNvmeStore::instance();
+    const int slot = st.kv_nvme->slot, layer = st.kv_nvme->layer;
+    const int64_t full_pages = upto / hg.page_size;
+    const int64_t rem = upto % hg.page_size;
+    constexpr int64_t kChunk = 64;
+    std::vector<uint8_t> tk, ts, tv;
+    for (int64_t b0 = 0; b0 < full_pages; b0 += kChunk) {
+        const int64_t n = std::min(kChunk, full_pages - b0);
+        tk.resize((size_t) (n * hg.codes));
+        ts.resize((size_t) (n * hg.scales));
+        tv.resize((size_t) (n * hg.vbytes));
+        if (!buf_read(image.k, (size_t) (b0 * hg.codes), tk.data(), tk.size()) ||
+            !buf_read(image.k_scale, (size_t) (b0 * hg.scales), ts.data(), ts.size()) ||
+            !buf_read(image.v, (size_t) (b0 * hg.vbytes), tv.data(), tv.size())) {
+            error = "conversation snapshot: HKV image read failed";
+            return false;
+        }
+        if (!store.write_archive_pages(slot, layer, b0, n, tk.data(), ts.data(), tv.data())) {
+            error = "conversation snapshot: HKV archive write failed";
+            return false;
+        }
+    }
+    if (rem > 0) {
+        tk.resize((size_t) hg.codes);
+        ts.resize((size_t) hg.scales);
+        tv.resize((size_t) hg.vbytes);
+        if (!buf_read(image.k, (size_t) (full_pages * hg.codes), tk.data(), tk.size()) ||
+            !buf_read(image.k_scale, (size_t) (full_pages * hg.scales), ts.data(), ts.size()) ||
+            !buf_read(image.v, (size_t) (full_pages * hg.vbytes), tv.data(), tv.size())) {
+            error = "conversation snapshot: HKV partial page read failed";
+            return false;
+        }
+        store.write_ring_page(slot, layer, full_pages, tk.data(), ts.data(), tv.data());
+    }
+    store.set_flushed(slot, layer, full_pages);
+    if (l.pooled > 0) {
+        if (!image.pooled.visit(0, l.pooled, [&](const uint8_t* p, size_t n, size_t at) {
+                return transfer(reinterpret_cast<uint8_t*>(st.idx_pooled) + at, p, n, error);
+            })) return false;
+        if (!sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) return false;
+    }
+    return refresh_residency(st, g, upto, error);
+}
+
+// Copy the K/V of one layer between two streamed states when at least one side is a ring state.
+bool hkv_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, const Layout& lf,
+                 const Layout& lt, int64_t upto, std::string& error) {
+    HkvPageGeom hg;
+    if (!from.kv_hybrid || !to.kv_hybrid || !hkv_page_geom(g, hg) || !hkv_layout_matches(lf, hg, error) ||
+        !hkv_layout_matches(lt, hg, error)) return false;
+    const int64_t n_pages = lf.cells / lf.page_size;
+    const bool from_hkv = from.kv_nvme != nullptr, to_hkv = to.kv_nvme != nullptr;
+    const int64_t full_pages = upto / hg.page_size;
+    const int64_t rem = upto % hg.page_size;
+    auto& store = strata::hkv::KvNvmeStore::instance();
+    const auto src = pools(from);
+    const auto dst = pools(to);
+    constexpr int64_t kChunk = 64;
+    std::vector<uint8_t> tk, ts, tv;
+    auto read_side = [&](int64_t b0, int64_t n, std::vector<uint8_t>& k, std::vector<uint8_t>& s,
+                         std::vector<uint8_t>& v) -> bool {
+        k.resize((size_t) (n * hg.codes));
+        s.resize((size_t) (n * hg.scales));
+        v.resize((size_t) (n * hg.vbytes));
+        if (from_hkv)
+            return store.read_pages(from.kv_nvme->slot, from.kv_nvme->layer, b0, n, k.data(), s.data(), v.data());
+        const size_t ko = (size_t) (b0 * hg.codes), so = (size_t) (b0 * hg.scales), vo = (size_t) (b0 * hg.vbytes);
+        if (from.kv_mode != 0) {
+            std::memcpy(k.data(), static_cast<const uint8_t*>(src[0]) + ko, k.size());
+            std::memcpy(s.data(), static_cast<const uint8_t*>(src[2]) + so, s.size());
+            std::memcpy(v.data(), static_cast<const uint8_t*>(src[1]) + vo, v.size());
+            return true;
+        }
+        return transfer(k.data(), static_cast<const uint8_t*>(src[0]) + ko, k.size(), error) &&
+               transfer(s.data(), static_cast<const uint8_t*>(src[2]) + so, s.size(), error) &&
+               transfer(v.data(), static_cast<const uint8_t*>(src[1]) + vo, v.size(), error);
+    };
+    auto write_side = [&](int64_t b0, int64_t n, const std::vector<uint8_t>& k, const std::vector<uint8_t>& s,
+                          const std::vector<uint8_t>& v) -> bool {
+        if (to_hkv) {
+            const int64_t full_end = std::min(b0 + n, full_pages);
+            if (full_end > b0 &&
+                !store.write_archive_pages(to.kv_nvme->slot, to.kv_nvme->layer, b0, full_end - b0, k.data(),
+                                           s.data(), v.data()))
+                return false;
+            if (rem > 0 && b0 <= full_pages && full_pages < b0 + n) {
+                const int64_t j = full_pages - b0;
+                store.write_ring_page(to.kv_nvme->slot, to.kv_nvme->layer, full_pages,
+                                      k.data() + (size_t) (j * hg.codes), s.data() + (size_t) (j * hg.scales),
+                                      v.data() + (size_t) (j * hg.vbytes));
+            }
+            return true;
+        }
+        const size_t ko = (size_t) (b0 * hg.codes), so = (size_t) (b0 * hg.scales), vo = (size_t) (b0 * hg.vbytes);
+        if (to.kv_mode != 0) {
+            std::memcpy(static_cast<uint8_t*>(dst[0]) + ko, k.data(), k.size());
+            std::memcpy(static_cast<uint8_t*>(dst[2]) + so, s.data(), s.size());
+            std::memcpy(static_cast<uint8_t*>(dst[1]) + vo, v.data(), v.size());
+            return true;
+        }
+        return transfer(static_cast<uint8_t*>(dst[0]) + ko, k.data(), k.size(), error) &&
+               transfer(static_cast<uint8_t*>(dst[2]) + so, s.data(), s.size(), error) &&
+               transfer(static_cast<uint8_t*>(dst[1]) + vo, v.data(), v.size(), error);
+    };
+    for (int64_t b0 = 0; b0 < n_pages; b0 += kChunk) {
+        const int64_t n = std::min(kChunk, n_pages - b0);
+        if (!read_side(b0, n, tk, ts, tv)) {
+            if (error.empty()) error = "conversation snapshot: HKV copy read failed";
+            return false;
+        }
+        if (!write_side(b0, n, tk, ts, tv)) {
+            if (error.empty()) error = "conversation snapshot: HKV copy write failed";
+            return false;
+        }
+    }
+    if (to_hkv) store.set_flushed(to.kv_nvme->slot, to.kv_nvme->layer, full_pages);
+    if (lf.pooled > 0) {
+        if (!src[4] || !dst[4]) { error = "conversation snapshot: missing index buffer"; return false; }
+        const cudaError_t ce = conversation_detail::copy_nonblocking(dst[4], src[4], lf.pooled, false);
+        if (ce != cudaSuccess) {
+            error = std::string("conversation snapshot: HKV index copy: ") + cudaGetErrorString(ce);
+            return false;
+        }
+        if (!sync_e12_shadow_copy(from, to, lf.pooled_rows, g.idx_key_dim, false, error)) return false;
+    }
+    return refresh_residency(to, g, upto, error);
+}
 } // namespace
 
 bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g,
@@ -768,6 +1002,13 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
         lf.scales != lt.scales || lf.value_scales != lt.value_scales || lf.pooled != lt.pooled) {
         error = "conversation snapshot: direct K/V copy between different layouts";
         return false;
+    }
+    if (from.kv_nvme != nullptr || to.kv_nvme != nullptr) {
+        if (cudaDeviceSynchronize() != cudaSuccess) {
+            error = "conversation snapshot: HKV copy device sync failed";
+            return false;
+        }
+        return hkv_kv_copy(from, to, g, lf, lt, upto, error);
     }
     // The same bytes conversation_kv_save + conversation_kv_restore move, without the host image: each part
     // straight from the source's authoritative pool into the target's (device or mapped host memory), through the
@@ -831,6 +1072,11 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     const VramKvSlot* slot = vram_kv_find(image.dev_tag);
     if (slot == nullptr) conversation_park_join();
     if (!conversation_kv_validate(image, st, g, upto, index, error)) return false;
+    if (st.kv_nvme != nullptr) {
+        Layout l{};
+        if (!layout(st, g, upto, index, l, error)) return false;
+        return hkv_kv_restore(image, st, g, l, upto, error);
+    }
     const std::array<const ConversationBuffer*,5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
     const auto dst = pools(st);
     if (st.shared_kv) {
@@ -912,6 +1158,10 @@ bool conversation_kv_restore_prefix(const ConversationKv& image, const QsaState&
         return false;
     }
     if (!conversation_kv_validate(image, st, g, captured, index, error)) return false;
+    if (st.kv_nvme != nullptr) {
+        error = "conversation snapshot: HKV ring prefix restore is not supported";
+        return false;
+    }
     // When a fixed-size draft ring wrapped past kv_ring_cells, physical slots hold [captured - ring, captured)
     // modulo ring rather than linear [0, upto); copy the whole ring image and record which cells < upto survived.
     const int64_t copy_upto = (st.kv_ring_cells > 0 && captured > st.kv_ring_cells) ? captured : upto;
@@ -1098,7 +1348,7 @@ bool conversation_kv_swap_prepare(ConversationSwapPlan& plan, SavedConversation&
         const QsaState& st = index ? ss.qsa_states[(size_t) ss.qsa_ord0 + j] : *draft;
         ConversationKv& image = incoming.kv[j];
         Layout a{}, b{};
-        if ((index && st.kv_mode != 1) || (!index && st.kv_mode != 1 && st.kv_mode != 2) ||
+        if ((index && st.kv_mode != 1) || (!index && st.kv_mode != 1 && st.kv_mode != 2) || st.kv_nvme != nullptr ||
             image.dev_tag || image.pending || !st.host_cpu_base || !st.host_device_base || !st.host_allocation_bytes ||
             !layout(st, g, active_tokens, index, a, error) || !valid(st, a, active_tokens, error) ||
             !layout(st, g, incoming_tokens, index, b, error) || !valid(st, b, incoming_tokens, error) ||
@@ -1252,6 +1502,10 @@ bool conversation_kv_source(SessionKvSource& out, const QsaState& st, const Mode
                             int64_t upto, bool index, std::string& error) {
     Layout l{};
     if (!layout(st, g, upto, index, l, error) || !valid(st, l, upto, error)) return false;
+    if (st.kv_nvme != nullptr) {
+        error = "conversation snapshot: HKV ring source is not supported";
+        return false;
+    }
     SessionKvSource s;
     s.format = l.format; s.cells = l.cells; s.heads = g.n_head_kv; s.head_dim = g.head_dim;
     s.page_size = l.page_size; s.pooled_rows = l.pooled_rows; s.idx_dim = g.idx_key_dim;
@@ -1272,6 +1526,10 @@ bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, con
                             int64_t upto, bool index, uint64_t& fingerprint, std::string& error) {
     conversation_park_join();
     if (!conversation_kv_validate(image, st, g, upto, index, error)) return false;
+    if (st.kv_nvme != nullptr) {
+        error = "conversation snapshot: HKV ring verify is not supported";
+        return false;
+    }
     std::array<uint8_t, 65536> buffer;
     uint64_t hash = 1469598103934665603ull;
     auto compare = [&](const void* device, const uint8_t* expected, size_t bytes, bool include_hash) {

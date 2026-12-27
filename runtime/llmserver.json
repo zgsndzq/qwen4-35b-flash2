@@ -17,7 +17,9 @@
     "presence_penalty": 0.0
   },
   "env": {
-    "CUDA_VISIBLE_DEVICES": "0"
+    "CUDA_VISIBLE_DEVICES": "0",
+    "STRATA_HKV_NVME": "1",
+    "STRATA_HKV_DIR": "E:\\qwen4\\.tmp\\hkv_nvme"
   },
   "user_args": [
     "--draft-conf",
@@ -39,9 +41,9 @@
     "--kv",
     "k8v4",
     "--kv-resident",
-    "16384",
+    "16448",
     "--max-context",
-    "131072",
+    "524288",
     "--vram-reserve-mib",
     "850",
     "--expert-cache",
@@ -58,6 +60,8 @@
     "6",
     "--lookup-sizes",
     "4,8,12,16",
+    "--adapt-min-gain",
+    "6.0",
     "--vision"
   ],
   "vision": {

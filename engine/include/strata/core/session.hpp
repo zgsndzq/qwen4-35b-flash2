@@ -123,7 +123,8 @@ uint64_t session_kv_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_
 /// Supports optional shared paged KV (`shared_kv->arena != nullptr`) and/or slim batch slots
 /// (`shared_kv->borrow_scratch == true`, borrowing `share_rope_from` and omitting single-token scratch).
 uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                      int64_t layer_lo = 0, int64_t layer_hi = -1, const SharedKvSessionConfig* shared_kv = nullptr);
+                      int64_t layer_lo = 0, int64_t layer_hi = -1, const SharedKvSessionConfig* shared_kv = nullptr,
+                      int hkv_slot = 0);
 /// Initializes a metadata-only SessionState template from an existing batch-slot `prototype` with ZERO device
 /// KV/GDN/scratch allocations and ZERO RoPE ownership (`owns_rope = false`), for STRATA_BATCH_DIRECT_SLOT=1.
 bool session_init_meta(const ModelGeometry& g, int64_t max_cells, int64_t k, SessionState& s,
@@ -286,6 +287,11 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
 /// that ~2,000 kernel launches become 48 graph launches.
 bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionState& s, SessionGraphs& gr,
                     void* stream, std::string& err);
+
+/// Experimental opt-in HKV-style DC-Box NVMe cold KV tier (STRATA_HKV_NVME=1 + --hkv-nvme DIR): archives the K
+/// half of every completed 4-cell page whose tokens are all committed (`committed_tokens` = tokens in the session)
+/// from the session's pinned host K pools.  A no-op when the tier is off; the default path never touches it.
+void session_hkv_archive(const ModelGeometry& g, int64_t committed_tokens, SessionState& s, void* stream);
 
 /// One token by replaying BOTH halves of every layer - `pre[l]` and `post[l]` - with no pool running.
 ///

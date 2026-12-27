@@ -1,6 +1,7 @@
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/env_flag.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
+#include "strata/hkv/kv_nvme_store.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
 #include "conversation_trace.hpp"
@@ -511,7 +512,15 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
     const size_t tokens = c.ids.size();
     ss.ple_prev[0] = tokens >= 2 ? c.ids[tokens - 2] : -1;
     ss.ple_prev[1] = tokens >= 1 ? c.ids[tokens - 1] : -1;
-    return sync(error);
+    if (!sync(error)) return false;
+    // HKV v0.2: a restored checkpoint rewinds the streaming KV; pages from the new position on are rewritten.
+    for (size_t j = 0; j < owned_qsa(ss); ++j) {
+        const QsaState& st = owned(ss, j);
+        if (st.kv_nvme != nullptr)
+            strata::hkv::KvNvmeStore::instance().rewind(st.kv_nvme->slot, st.kv_nvme->layer,
+                                                        (int64_t) tokens);
+    }
+    return true;
 }
 
 bool conversation_checkpoint_copy(const SessionState& from, SessionState& to, const std::vector<int32_t>& ids,

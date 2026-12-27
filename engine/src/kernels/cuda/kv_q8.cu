@@ -73,7 +73,8 @@ __global__ void kv_append_q8_kernel(int8_t* __restrict__ k_q, int8_t* __restrict
         if (t == 0) (is_v ? v_scale : k_scale)[row * groups + g] = sbits;
     }
     if (host.k_q != nullptr) {
-        const long long row = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        long long row = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        if (host.ring_rows > 0) row %= host.ring_rows;   // HKV v0.2: the host copy is a ring
         (is_v ? host.v_q : host.k_q)[row * head_dim + g * KV_Q8_GROUP + t] = (int8_t) q;
         if (t == 0) (is_v ? host.v_scale : host.k_scale)[row * groups + g] = sbits;
     }
@@ -114,7 +115,8 @@ __global__ void kv_append_q8_group_kernel(KvAppendQ8Groups groups, const int32_t
         if (t == 0) (is_v ? grp.v_scale : grp.k_scale)[prow * ngroups + g] = sbits;
     }
     if (grp.host.k_q != nullptr) {
-        const long long hrow = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        long long hrow = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        if (grp.host.ring_rows > 0) hrow %= grp.host.ring_rows;
         (is_v ? grp.host.v_q : grp.host.k_q)[hrow * head_dim + g * KV_Q8_GROUP + t] = (int8_t) q;
         if (t == 0) (is_v ? grp.host.v_scale : grp.host.k_scale)[hrow * ngroups + g] = sbits;
     }
@@ -154,7 +156,8 @@ __device__ __forceinline__ void kv_append_q8_body(int8_t* __restrict__ k_q, int8
         if (t == 0) (is_v ? v_scale : k_scale)[row * groups + g] = sbits;
     }
     if (host.k_q != nullptr) {
-        const long long row = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        long long row = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+        if (host.ring_rows > 0) row %= host.ring_rows;   // HKV v0.2: the host copy is a ring
         (is_v ? host.v_q : host.k_q)[row * head_dim + g * KV_Q8_GROUP + t] = (int8_t) q;
         if (t == 0) (is_v ? host.v_scale : host.k_scale)[row * groups + g] = sbits;
     }

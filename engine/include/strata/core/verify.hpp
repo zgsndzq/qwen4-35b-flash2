@@ -649,6 +649,7 @@ private:
     bool last_batch_ = false;              ///< the last run was a batch window (set_plan_slot: one group)
     bool batch_commit_pending_ = false;    ///< commit_slot_prefixes_async launched on cs_ awaiting wait
     bool batch_commit_need_sync_ = false;  ///< true when commit_bm_ was actually launched (not self-committed)
+    std::vector<std::pair<int, int64_t>> batch_commit_flush_;   ///< HKV v0.2: (slot, committed tokens) to flush in wait
     std::chrono::steady_clock::time_point batch_commit_t0_{};
     std::map<std::vector<int>, cudaGraphExec_t> exec_bm_, commit_bm_;   ///< full row layout avoids slot-ID collisions
     std::map<std::vector<int>, uint64_t> bm_used_;   ///< last use of each captured layout (LRU)

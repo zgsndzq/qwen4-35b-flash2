@@ -195,6 +195,8 @@ public:
     /// caller that predates this flag is bit-for-bit unaffected.
     void set_per_layer_admission(bool on) { per_layer_ = on; }
     bool per_layer_admission() const { return per_layer_; }
+    /// P4 (STRATA_LAYER_SLOT_WEIGHTS): relative slot share per layer; empty (or wrong size / non-positive) keeps equal.
+    void set_layer_slot_weights(std::vector<double> weights) { layer_weights_ = std::move(weights); }
     /// The slot range layer `l` may admit into under per-layer admission.  Exposed so a test can check it.
     void layer_slot_range(int64_t layer, int64_t& lo, int64_t& hi) const;
 
@@ -297,6 +299,7 @@ private:
     /// R4.2g.  `per_layer_` off (the default) leaves `next_free_` as the only admission counter, so the
     /// pre-existing path is untouched.
     bool per_layer_ = false;
+    std::vector<double> layer_weights_;   ///< P4 optional per-layer slot share weights (empty: equal)
     std::vector<int32_t> layer_next_;   ///< [n_layers] -> that layer's next free slot
     std::vector<uint64_t> off_;         ///< plan v0.3 P6: slot offsets (slots + 1 entries) when sized
     int64_t admitted_ = 0;

@@ -42,6 +42,7 @@
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/kernels/qsa_select.hpp"
 #include "strata/kernels/e12_decode_contract.hpp"
+#include "strata/hkv/kv_nvme_store.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -763,18 +764,18 @@ bool kv_host_lazy_env() {
     const char* e = std::getenv("STRATA_KV_HOST_LAZY");
     if (e != nullptr && e[0] != '\0') {
         if (e[0] != '1') return false;
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
         return true;
 #else
         static bool warned = false;
         if (!warned) {
             warned = true;
-            std::fprintf(stderr, "strata: STRATA_KV_HOST_LAZY=1 is supported on Linux only; ignoring\n");
+            std::fprintf(stderr, "strata: STRATA_KV_HOST_LAZY=1 is supported on Linux and Windows only; ignoring\n");
         }
         return false;
 #endif
     }
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
     return g_kv_host_lazy_auto == 1;
 #else
     return false;
@@ -797,13 +798,33 @@ bool kv_lazy_register(uint8_t* p, uint64_t n) {
     }
 #endif
     void* dp = nullptr;
-    if (cudaHostRegister(p, static_cast<size_t>(n), cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
+#if defined(_WIN32)
+    // Reserved-but-uncommitted pages must be committed before the driver can pin them (VirtualFree(.., MEM_DECOMMIT)
+    // in kv_lazy_unregister returns them to the reservation).
+    if (VirtualAlloc(p, static_cast<SIZE_T>(n), MEM_COMMIT, PAGE_READWRITE) == nullptr) return false;
+#endif
+    const cudaError_t reg_e = cudaHostRegister(p, static_cast<size_t>(n), cudaHostRegisterPortable | cudaHostRegisterMapped);
+    if (reg_e != cudaSuccess) {
         (void) cudaGetLastError();
+#if defined(_WIN32)
+        (void) VirtualFree(p, static_cast<SIZE_T>(n), MEM_DECOMMIT);
+#endif
         return false;
     }
     if (cudaHostGetDevicePointer(&dp, p, 0) != cudaSuccess || dp != static_cast<void*>(p)) {
+        // WDDM does not alias a registered host pointer as its device pointer (cudaDevAttrCanUseHostPointerForRegisteredMem=0),
+        // so the lazy host copy (identity layout carved once) cannot be pinned step by step on Windows.
+        static bool said = false;
+        if (!said) {
+            said = true;
+            std::fprintf(stderr, "strata: lazy host KV pinning needs host==device pointers; this WDDM driver maps registered pages "
+                                 "elsewhere (host=%p dev=%p), ignoring STRATA_KV_HOST_LAZY\n", (void*) p, dp);
+        }
         (void) cudaGetLastError();
         (void) cudaHostUnregister(p);
+#if defined(_WIN32)
+        (void) VirtualFree(p, static_cast<SIZE_T>(n), MEM_DECOMMIT);
+#endif
         return false;
     }
 #if defined(__linux__) && (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906))
@@ -818,6 +839,8 @@ void kv_lazy_unregister(uint8_t* p, uint64_t n) {
 #if defined(__linux__) && (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906))
     uint64_t cur = g_hip_kv_pinned_bytes.load(std::memory_order_relaxed);
     while (cur >= n && !g_hip_kv_pinned_bytes.compare_exchange_weak(cur, cur - n, std::memory_order_relaxed)) {}
+#elif defined(_WIN32)
+    (void) VirtualFree(p, static_cast<SIZE_T>(n), MEM_DECOMMIT);
 #else
     (void) n;
 #endif
@@ -1193,6 +1216,10 @@ void qsa_kv_host_release(QsaState& st) {
 #endif
     st.idx_pooled_q8 = nullptr;
     st.idx_pooled_q8_meta = nullptr;
+    if (st.kv_nvme != nullptr) {
+        strata::hkv::KvNvmeStore::instance().detach_layer(st.kv_nvme->slot, st.kv_nvme->layer);
+        st.kv_nvme = nullptr;
+    }
     if (st.host_cpu_base == nullptr || g_kv_lazy.empty()) return;
     for (size_t i = 0; i < g_kv_lazy.size(); ++i) {
         if (g_kv_lazy[i].base != st.host_cpu_base) continue;
@@ -1202,6 +1229,8 @@ void qsa_kv_host_release(QsaState& st) {
         if (g_kv_lazy_reserved_bytes >= n) g_kv_lazy_reserved_bytes -= n;
 #if defined(__linux__)
         if (n > 0) (void) munmap(g_kv_lazy[i].base, n);
+#elif defined(_WIN32)
+        if (g_kv_lazy[i].base != nullptr) (void) VirtualFree(g_kv_lazy[i].base, 0, MEM_RELEASE);
 #endif
         g_kv_lazy.erase(g_kv_lazy.begin() + static_cast<std::ptrdiff_t>(i));
         st.host = strata::kernels::KvHostPools{};
@@ -1358,7 +1387,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                         const QsaState* share_rope, int64_t ring_cells,
                         const std::shared_ptr<SharedKvArena>& shared_arena,
                         std::shared_ptr<SharedKvBinding>* shared_binding,
-                        int32_t shared_layer_idx, bool with_indexer) {
+                        int32_t shared_layer_idx, bool with_indexer, int hkv_layer, int hkv_slot) {
     const QsaShapes s = qsa_shapes(g);
     const KvPlan p = kv_plan(s, max_cells, ring_cells, with_indexer);
     const int64_t pages = p.pages;
@@ -1633,14 +1662,20 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     st.host_step[strata::kernels::kStepCount] = 0;
     // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
     st.host = strata::kernels::KvHostPools{};
+    st.kv_nvme = nullptr;
     st.host_cpu_base = nullptr;
     st.host_device_base = nullptr;
     st.host_allocation_bytes = 0;
     if (p.mode != 0) {
-        const uint64_t hrows = (uint64_t) pages * s.n_head_kv * s.page_size;
-        const bool lazy = p.mode == 1 && kv_host_lazy_env();
+        // HKV v0.2 (STRATA_HKV_NVME=1): a streamed K8V4 state's pinned host copy becomes a bounded ring whose
+        // evicted pages are refilled from the per-layer NVMe archive (see kv_nvme_store.hpp).
+        auto& hkv_store = strata::hkv::KvNvmeStore::instance();
+        const bool hkv_ring = p.mode == 1 && hkv_layer >= 0 && st.kv_hybrid && hkv_store.enabled();
+        const int64_t host_pages = hkv_ring ? hkv_store.ring_pages() : pages;
+        const uint64_t hrows = (uint64_t) host_pages * s.n_head_kv * s.page_size;
+        const bool lazy = p.mode == 1 && !hkv_ring && kv_host_lazy_env();
         const uint64_t pg = strata::core::kv_lazy_page_size();
-        const uint64_t raw_bytes = (uint64_t) pages * strata::kernels::kv_block_bytes(s, qsa_kv_format(st));
+        const uint64_t raw_bytes = (uint64_t) host_pages * strata::kernels::kv_block_bytes(s, qsa_kv_format(st));
         const uint64_t bytes = lazy ? ((raw_bytes + 4 * pg + pg - 1) / pg * pg) : (raw_bytes + 4 * 256);
         uint8_t* h = nullptr;
         uint8_t* d = nullptr;
@@ -1653,6 +1688,11 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
 #endif
             void* m = mmap(nullptr, (size_t) bytes, PROT_READ | PROT_WRITE, kLazyFlags, -1, 0);
             h = d = m == MAP_FAILED ? nullptr : static_cast<uint8_t*>(m);
+        }
+#elif defined(_WIN32)
+        if (lazy) {   // reserve the address space only; kv_lazy_register commits + pins each step
+            void* m = VirtualAlloc(nullptr, (SIZE_T) bytes, MEM_RESERVE, PAGE_READWRITE);
+            h = d = m == nullptr ? nullptr : static_cast<uint8_t*>(m);
         }
 #endif
         if (lazy ? h == nullptr
@@ -1671,7 +1711,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.host_device_base = d;
         st.host_allocation_bytes = (size_t) bytes;
         Cursor hc{d};
-        if (lazy) g_kv_lazy.push_back(strata::core::KvLazy{{}, {}, 0, pages, s.page_size, 0, h, (size_t) bytes});
+        if (lazy) g_kv_lazy.push_back(strata::core::KvLazy{{}, {}, 0, host_pages, s.page_size, 0, h, (size_t) bytes});
         // A lazy copy registers each array's prefix independently, so every array starts on an OS page boundary.
         auto take = [&](auto*& dst, uint64_t count) {
             using T = std::remove_reference_t<decltype(*dst)>;
@@ -1712,6 +1752,28 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                 return 0;
             }
             kv_lazy_refresh_min_cells();
+        }
+        if (hkv_ring) {
+            st.host.ring_rows = (int64_t) hrows;
+            const int8_t* k_cpu = (const int8_t*) (h + (reinterpret_cast<uint8_t*>(st.host.k_q) - d));
+            const uint16_t* s_cpu = (const uint16_t*) (h + (reinterpret_cast<uint8_t*>(st.host.k_scale) - d));
+            const uint8_t* v_cpu = h + (st.host.v_q4 - d);
+            st.kv_nvme = hkv_store.attach_layer(hkv_slot, hkv_layer, (int) s.head_dim, (int) s.n_head_kv,
+                                                (int) s.page_size, k_cpu, s_cpu, v_cpu);
+            if (st.kv_nvme == nullptr) {
+                std::fprintf(stderr, "strata: KV streaming: HKV ring attach failed for slot %d QSA layer %d\n",
+                             hkv_slot, hkv_layer);
+                cleanup_e12_on_fail();
+                return 0;
+            }
+            static std::atomic<bool> hkv_ring_logged{false};
+            if (!hkv_ring_logged.exchange(true)) {
+                std::fprintf(stderr,
+                             "strata: KV streaming: HKV v0.2 ring: %lld pages per QSA layer pinned (%.2f MiB/layer, "
+                             "slots %d, archive %s)\n",
+                             (long long) host_pages, (double) bytes / 1048576.0, hkv_store.n_slots(),
+                             hkv_store.dir().c_str());
+            }
         }
     }
     // THE ROPE TABLE IS BUILT ON THE HOST IN FLOAT64 and uploaded once, because the reference computes its
@@ -1833,6 +1895,8 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
     // carries the unwritten cells past the end, which nothing reads.
     if (st.kv_mode == 1) strata::kernels::kv_stream_reset(st.map, stream);
+    if (st.kv_nvme != nullptr)
+        strata::hkv::KvNvmeStore::instance().reset_flushed(st.kv_nvme->slot, st.kv_nvme->layer, stream);
     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
     if (ep != nullptr && ep->slot_mode && ep->idx_array >= 0) {
@@ -1871,7 +1935,7 @@ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* i
                     int64_t cap, void* stream) {
     if (st.kv_mode != 1) return;
     strata::kernels::kv_stream_resolve(st.map, qsa_attn_pools(st), st.host, qsa_kv_format(st), ids, steps, n_q, cap,
-                                       qsa_shapes(g), stream);
+                                       qsa_shapes(g), stream, st.kv_nvme);
 }
 
 uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {

@@ -23,6 +23,7 @@
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/window_limits.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
+#include "strata/kernels/kv_nvme.hpp"
 
 #include <cstdint>
 
@@ -39,6 +40,10 @@ struct KvHostPools {
     uint16_t* v_scale = nullptr;
     uint8_t* k_q4 = nullptr;      ///< q4_0 mode (kv_q4.hpp): block_q4_0 codes, 144 B per cell and head
     uint8_t* v_q4 = nullptr;
+    /// HKV v0.2 (STRATA_HKV_NVME=1): the host copy is a RING of `ring_rows` rows instead of the full `pages` rows.
+    /// Every host write (kv_append_* kernels) and the ring read in copy_kernel index a page `b` at `b % ring_pages`,
+    /// which is row `row % ring_rows`; 0 keeps the full identity copy.
+    int64_t ring_rows = 0;
     bool present() const { return k_pool != nullptr || k_q != nullptr || k_q4 != nullptr; }
 };
 
@@ -55,11 +60,13 @@ enum KvFormat : int { kKvF16 = 0, kKvInt8 = 1, kKvQ4 = 2, kKvHybrid = 3 };
 inline KvHostPools kv_hybrid_k_half(const KvHostPools& h) {
     KvHostPools r;
     r.k_q = h.k_q; r.v_q = h.k_q; r.k_scale = h.k_scale; r.v_scale = h.k_scale;
+    r.ring_rows = h.ring_rows;
     return r;
 }
 inline KvHostPools kv_hybrid_v_half(const KvHostPools& h) {
     KvHostPools r;
     r.k_q4 = h.v_q4; r.v_q4 = h.v_q4;
+    r.ring_rows = h.ring_rows;
     return r;
 }
 
@@ -86,9 +93,11 @@ void kv_stream_reset(const KvStreamMap& m, void* stream);
 /// Make every block named by the selections of `n_q` queries resident (ids [n_q][cap], width from
 /// steps[q * kStepCount + kStepWidth]). Capturable. `n_slots` must hold the distinct blocks of one call
 /// (n_q x (cap / page_size + 2)); a call that cannot sets ctl[3] (see `kv_stream_counters`).
+/// `nvme` (HKV v0.2): when non-null the host copy is a bounded ring; a missed block below `*flushed` is refilled
+/// from the NVMe archive through the pinned request/staging records, one at or above it straight from the ring.
 void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const KvHostPools& host, int fmt,
                        const int32_t* ids, const int32_t* steps, int64_t n_q, int64_t cap, const QsaShapes& s,
-                       void* stream);
+                       void* stream, const KvNvmeDev* nvme = nullptr);
 
 /// Multi-slot grouped KV resolve: resolves up to kKvResolveMaxBatchGroups distinct streamed slots in
 /// chunks of at most kKvResolveMaxGroups per kernel launch (`grid = chunk_ng` / `grid = (copy_x, chunk_ng)`),
@@ -101,6 +110,7 @@ struct KvResolveGroups {
     KvStreamMap  map[kKvResolveMaxBatchGroups] = {};
     QsaAttnPools slots[kKvResolveMaxBatchGroups] = {};
     KvHostPools  host[kKvResolveMaxBatchGroups] = {};
+    const KvNvmeDev* nvme[kKvResolveMaxBatchGroups] = {};
     int fmt[kKvResolveMaxBatchGroups] = {};
     int first[kKvResolveMaxBatchGroups] = {};
     int ntok[kKvResolveMaxBatchGroups] = {};

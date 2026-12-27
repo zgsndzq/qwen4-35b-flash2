@@ -18,6 +18,7 @@
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/verify_kernels.hpp"
+#include "strata/hkv/kv_nvme_store.hpp"
 
 #include <cuda_runtime.h>
 
@@ -34,6 +35,12 @@
 
 namespace strata::core {
 namespace {
+
+// Experimental opt-in HKV-style DC-Box NVMe cold KV tier. Called from session_replay
+// (host-side, after the layer graphs finish) so it never touches CUDA graph capture.
+void hkv_after_decode_token(const ModelGeometry& g, int64_t pos, SessionState& s, void* stream) {
+    session_hkv_archive(g, pos + 1, s, stream);
+}
 
 constexpr uint64_t SESSION_STATE_ALIGN = 256;
 
@@ -99,6 +106,17 @@ bool prepare_e12_graph_scratch(const SessionState& s, int& out_dev, void*& out_t
 }
 #endif
 }  // namespace
+
+void session_hkv_archive(const ModelGeometry& g, int64_t committed_tokens, SessionState& s, void* stream) {
+    // HKV v0.2: the pinned host copy is a bounded ring; flush its completed pages to the NVMe archive instead.
+    (void) g;
+    auto& store = strata::hkv::KvNvmeStore::instance();
+    if (store.enabled() && s.qsa_states != nullptr && s.qsa_alloc > 0 &&
+        s.qsa_states[s.qsa_primary()].kv_nvme != nullptr) {
+        if (committed_tokens > 0)
+            store.flush(s.qsa_states[s.qsa_primary()].kv_nvme->slot, committed_tokens, stream);
+    }
+}
 
 void session_set_slot_gdn_elastic(bool enabled) { g_slot_gdn_elastic = enabled; }
 bool session_slot_gdn_elastic() { return g_slot_gdn_elastic; }
@@ -237,7 +255,7 @@ uint64_t session_kv_host_bytes(const ModelGeometry& g, int64_t max_cells, int64_
 }
 
 uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                      int64_t layer_lo, int64_t layer_hi, const SharedKvSessionConfig* shared_kv) {
+                      int64_t layer_lo, int64_t layer_hi, const SharedKvSessionConfig* shared_kv, int hkv_slot) {
 #if defined(STRATA_GPU_METAL)
     (void) shared_kv;
     if (base == nullptr) return 0;
@@ -377,7 +395,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
         if (qsa_state_init(g, max_cells, qp + (j == 0 ? 0 : first + (uint64_t) (j - 1) * rest),
                            s.qsa_states[s.qsa_ord0 + j], rope_src, 0,
                            ext_kv ? shared_kv->arena : nullptr, ext_kv ? &binding : nullptr,
-                           ext_kv ? (int32_t) j : -1) == 0) {
+                           ext_kv ? (int32_t) j : -1, true, (int) (s.qsa_ord0 + j), hkv_slot) == 0) {
             for (int64_t r = 0; r < j; ++r) qsa_kv_host_release(s.qsa_states[s.qsa_ord0 + r]);
             return 0;
         }
@@ -775,6 +793,7 @@ bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, Sessi
             return false;
         }
     }
+    hkv_after_decode_token(g, pos, s, stream);
     return true;
 }
 

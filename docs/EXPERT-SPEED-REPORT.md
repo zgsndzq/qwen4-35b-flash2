@@ -102,8 +102,15 @@ Redis"用过就记住"+ 分代回收）；`score = 1.0×young + 0.6×old` 喂给
 `runtime/llmserver.json` 关键 args：`--draft-conf 0.35 --spec 16 --mtp-max-t 16
 --lookup-max-t 16 --lookup-chain 6 --lookup-sizes 4,8,12,16 --kv k8v4
 --kv-resident 16384 --expert-cache 6144 --expert-cache-per-layer --ram-experts-gb 12
---mmap-experts --ple-io direct --conversation-cache-mib 0 --prefill auto:2048`，
+--mmap-experts --ple-io direct --conversation-cache-mib 0 --prefill auto:2048
+--adapt-min-gain 6.0`，
 `parallel: 1`，`presence_penalty 0.0`，`reasoning_effort off`。
+
+> 2026-12-27：`--adapt-min-gain 6.0` 换入准入收紧（P3.1）：同机 `_exp_bench` 三请求窗口耗时
+> 26.04→21.77 / 34.56→28.66 / 32.76→26.99 ms（−16~18%），swap/win 14.4→3.4 / 28.0→15.3 /
+> 24.3→8.6，decode 65.3→77.8 / 69.9→88.5 / 74.6→106.6 tok/s；扫描 3/4/6/8，8 在 3k 命中掉到
+> 78.7% 过严，6.0 为当前点。另：`generate.cpp` 加 P1 搬运计数（`copy split` 行：gate/pool、
+> join/landing、H2D/D2H 字节）。
 
 ## 五、复现
 

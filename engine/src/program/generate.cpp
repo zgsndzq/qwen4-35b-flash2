@@ -251,6 +251,10 @@ using DraftReady = DraftControl::Readiness;
 #include <tlhelp32.h>
 #include <dbghelp.h>
 #include <io.h>
+#ifdef small
+#undef small   // windows.h/rpcndr.h: don't break local `small` identifiers in this TU
+#endif
+#include "strata/hkv/kv_nvme_store.hpp"
 
 #include "strata/platform/commit.hpp"
 #else
@@ -899,6 +903,9 @@ bool pin_blobs_on() {
     return false;
 #endif
 }
+// 搬运计量（P1）：自适应换入/换出的拷贝字节累计；batch 日志按窗口取差值。
+static std::atomic<uint64_t> g_adapt_h2d_bytes{0};
+static std::atomic<uint64_t> g_adapt_d2h_bytes{0};
 // #884 (HIP, opt-in STRATA_HIP_ADAPT_KERNEL_COPY=1): an adaptive swap's host-to-device copy as a kernel on the refill stream
 // instead of a copy-engine (SDMA) memcpy.  2x RX 6900 XT hung after a long prompt only with the MMQ prompt path, adaptive swaps
 // AND SDMA together (any one off avoids it; the barrier packet that never passes is a ROCm-side problem, #884).  This keeps
@@ -916,12 +923,16 @@ cudaError_t adapt_copy_h2d(void* dst, const void* src, size_t bytes, cudaStream_
         void* dsrc = nullptr;
         if (cudaHostGetDevicePointer(&dsrc, const_cast<void*>(src), 0) == cudaSuccess && dsrc != nullptr) {
             strata::kernels::copy_from_mapped((float*) dst, (const float*) dsrc, (int64_t) (bytes / 4), (void*) st);
-            return cudaGetLastError();
+            const cudaError_t e = cudaGetLastError();
+            if (e == cudaSuccess) g_adapt_h2d_bytes.fetch_add(bytes, std::memory_order_relaxed);
+            return e;
         }
         (void) cudaGetLastError();   // not registered / not mapped: the ordinary copy
     }
 #endif
-    return cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, st);
+    const cudaError_t e = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, st);
+    if (e == cudaSuccess) g_adapt_h2d_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    return e;
 }
 int pin_blobs(std::vector<std::pair<uintptr_t, uintptr_t>> r, std::vector<void*>& live) {
     int failed = 0;   // ranges left pageable (a copy from them still works, through the driver's staging)
@@ -1020,17 +1031,19 @@ bool resident_stage_swaps(strata::core::FileExpertSource& src, const std::vector
         const SwapHome home = locate(s.layer);
         const strata::core::OnDevice on(home.dev);
         nib::guard_raw(s.layer, "the adaptive tier's copy back (resident_stage_swaps)");
-        if (const cudaError_t e = cudaMemcpyAsync(src.exchange_buffer(q, s.layer), home.cache->device_slot(slot),
+        const size_t copy_bytes =
 #if defined(STRATA_HAVE_Q4S)
-                            (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer, s.out), cudaMemcpyDeviceToHost,
+                            (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer, s.out);
 #else
-                            (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer), cudaMemcpyDeviceToHost,
+                            (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer);
 #endif
-                            home.stream); e != cudaSuccess) {
+        if (const cudaError_t e = cudaMemcpyAsync(src.exchange_buffer(q, s.layer), home.cache->device_slot(slot),
+                            copy_bytes, cudaMemcpyDeviceToHost, home.stream); e != cudaSuccess) {
             std::fprintf(stderr, "strata: copy back of layer %d slot %d (device %d) failed: %s\n", (int) s.layer,
                          (int) slot, home.dev, cudaGetErrorString(e));
             return false;
         }
+        g_adapt_d2h_bytes.fetch_add(copy_bytes, std::memory_order_relaxed);
         bool seen = false;
         for (const SwapHome& u : used) seen = seen || u.stream == home.stream;
         if (!seen) used.push_back(home);
@@ -1130,6 +1143,10 @@ struct Options {
     bool kv_given = false;             ///< --kv was on the command line (the Metal build says what its int8-only KV does with another value)
     int64_t kv_resident = 0;           ///< KV streaming: resident cells per QSA layer (0: all in VRAM)
     bool kv_grow = false;              ///< the elastic K/V (--kv-grow, STRATA_KV_GROW=1; kvg_ensure)
+    // HKV v0.2: bounded pinned KV ring + NVMe archive (single switch: STRATA_HKV_NVME=1 with a directory).
+    std::string hkv_dir;               ///< --hkv-nvme / STRATA_HKV_DIR: NVMe directory for the per-layer KV archives
+    bool hkv_on = false;               ///< STRATA_HKV_NVME=1: the switch
+    bool hkv_enabled() const { return hkv_on && !hkv_dir.empty(); }
     std::string dump_residual;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the 794 MB GEMV does not.
@@ -1582,7 +1599,9 @@ void usage() {
                  "  --kv-resident N      KV streaming: keep N cells of each QSA layer in VRAM (min 20480) and the\n"
                  "                       whole K/V in pinned RAM; the freed VRAM goes to expert slots. 0 (default):\n"
                  "                       all of it in VRAM. A context of N cells or fewer is not streamed\n"
-                 "  --kv-grow            the K/V takes VRAM only for the cells the requests reach and the expert\n"
+                 "  --hkv-nvme DIR       HKV v0.2: bounded pinned KV ring + NVMe archive (STRATA_HKV_NVME=1 enables,\n"
+                  "                       STRATA_HKV_DIR also read; K8V4 streaming, solo or --batch)\n"
+                  "  --kv-grow            the K/V takes VRAM only for the cells the requests reach and the expert\n"
                  "                       cache holds the rest, giving slots back as the context grows (one GPU, with\n"
                  "                       --expert-profile; STRATA_KV_GROW=1/0 also). Default: the whole --max-context\n"
                  "                       allocated at start\n"
@@ -4542,6 +4561,7 @@ int main(int argc, char** argv) {
         else if (a == "--ple-sync-submit") o.ple_sync_submit = true;
         else if (a == "--kv") { o.kv = next("--kv"); o.kv_given = true; }
         else if (a == "--kv-resident") o.kv_resident = std::atoll(next("--kv-resident"));
+        else if (a == "--hkv-nvme") o.hkv_dir = next("--hkv-nvme");
         else if (a == "--kv-grow") o.kv_grow = true;
         else if (a == "--no-kv-grow") o.kv_grow = false;
         else if (a == "--stream-token") o.stream_token = true;
@@ -6056,6 +6076,15 @@ int main(int argc, char** argv) {
         return 2;
     }
     strata::core::qsa_set_kv_resident(o.kv_resident);
+    // HKV v0.2 (single switch): STRATA_HKV_NVME=1 enables the bounded pinned KV ring + NVMe archive.
+    const char* hkv_on = std::getenv("STRATA_HKV_NVME");
+    const char* hkv_dir_env = std::getenv("STRATA_HKV_DIR");
+    o.hkv_on = hkv_on != nullptr && hkv_on[0] == '1';
+    if (o.hkv_dir.empty() && hkv_dir_env && hkv_dir_env[0]) o.hkv_dir = hkv_dir_env;
+    if (o.hkv_on && o.hkv_dir.empty()) {
+        std::fprintf(stderr, "strata generate: STRATA_HKV_NVME=1 requires --hkv-nvme DIR or STRATA_HKV_DIR\n");
+        return 2;
+    }
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
     // up to 2 tokens longer; the draft policy (strata/spec/draft_policy.hpp) takes one only where it pays. Code
     // edits +6-11%, ordinary text unchanged (bench/results/2026-09-27-spec). --suffix-draft 0 turns it off.
@@ -7889,16 +7918,15 @@ int main(int argc, char** argv) {
             if (rps >= kSlowRowsPerS)
                 std::fprintf(stderr, "strata generate: PLE direct read probe: %.0f rows/s (fine)\n", rps);
             if (rps > 0 && rps < kSlowRowsPerS) {
-                // #1984 #1971 #2040: on no platform is the switch made on its own.  Windows: the mapped reads stalled prompts (the first chunk waits for 16 serial page faults
-                // a token from a cold table with no progress mark).  Linux SATA SSD: the 15K rows/s bar is NVMe-calibrated, a SATA SSD
-                // tops out at 10-14K with direct's 16 reads in flight and mapped reads were 7x slower.  The switch is only made when asked for
-                // (STRATA_PLE_AUTO_MMAP=1, the 0.1.42 behaviour); otherwise the slow probe warns and direct is kept.
-                bool auto_mmap = !o.ple_io_explicit;
-                if (const char* am = ::strata::program::RuntimeConfig::value("STRATA_PLE_AUTO_MMAP"); am == nullptr || std::atoi(am) == 0) auto_mmap = false;
+                // When direct reads measure severely slow (e.g. ~1k rows/s on a heavily loaded / full NVMe drive),
+                // auto-fallback to OS-cached mmap reads unless STRATA_PLE_AUTO_MMAP=0 is set explicitly.
+                const char* am = ::strata::program::RuntimeConfig::value("STRATA_PLE_AUTO_MMAP");
+                const bool disable_auto_mmap = am != nullptr && std::atoi(am) == 0;
+                const bool auto_mmap = !disable_auto_mmap && (!o.ple_io_explicit || rps < 5000.0);
                 if (auto_mmap) {
-                    std::fprintf(stderr, "strata generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f MB/s of "
-                                         "random 4 KiB reads): using --ple-io mmap instead (the OS file cache holds the pages; "
-                                         "--ple-io direct forces the old mode, --ple-io ram keeps the table in RAM)\n",
+                    std::fprintf(stderr, "strata generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f MB/s of "
+                                         "random 4 KiB reads): auto-switching to --ple-io mmap (the OS file cache holds the pages; "
+                                         "set STRATA_PLE_AUTO_MMAP=0 to keep direct, or use --ple-io ram)\n",
                                  rps, rps * 4096.0 / 1e6);
                     ple_table.close();
                     pio.mode = strata::kernels::PleIo::Mmap;
@@ -9809,6 +9837,13 @@ int main(int argc, char** argv) {
                 main_skv_cfg.arena = shared_kv_arenas[0];
                 main_skv_ptr = &main_skv_cfg;
             }
+            // HKV v0.2 (STRATA_HKV_NVME=1 + --hkv-nvme/STRATA_HKV_DIR, single-GPU K8V4, solo or --batch): configure the
+            // NVMe-backed ring store BEFORE session_init, so each streamed QSA layer's qsa_state_init pins only the
+            // ring. Slot 0 is the solo/main session, slot b+1 is batch slot b.
+            if (o.hkv_enabled() && o.kv == "k8v4" && stages.empty()) {
+                const int n_slots = o.batch > 0 ? o.batch + 1 : 1;
+                strata::hkv::KvNvmeStore::instance().configure(o.hkv_dir, static_cast<int>(g.n_qsa_layers()), n_slots);
+            }
             mem_mark("everything before the session carve");   // ONE-ENG VRAM census (STRATA_TRACE=1)
             if (::strata::program::RuntimeConfig::value("STRATA_TRACE") != nullptr)
                 std::fprintf(stderr, "strata trace: the session carve is %.1f MiB (context %lld, window %d)\n",
@@ -10540,7 +10575,7 @@ int main(int argc, char** argv) {
             for (int b = 0; b < fit; ++b) {
                 auto u = std::make_unique<strata::core::SessionState>();
                 void* buf = nullptr;
-                if (cudaMalloc(&buf, bytes) != cudaSuccess || strata::core::session_init(g, o.max_context, K, buf, *u, lo, hi, slot_cfg_ptr) == 0) {
+                if (cudaMalloc(&buf, bytes) != cudaSuccess || strata::core::session_init(g, o.max_context, K, buf, *u, lo, hi, slot_cfg_ptr, b + 1) == 0) {
                     strata::core::session_release(*u);
                     cudaGetLastError();
                     if (buf != nullptr) cudaFree(buf);
@@ -12477,6 +12512,50 @@ int main(int argc, char** argv) {
     // one layer can land in another layer's slot. Every expert in a layer is one size, so the per-layer list is
     // `quota` copies of that layer's own blob, in layer order. `--expert-cache N` stays the budget of N largest
     // blobs, and the quota is however many copies of every layer fit in it.
+    // P4 (STRATA_LAYER_SLOT_WEIGHTS): optional per-layer slot share weights; empty = equal quotas (upstream).
+    std::vector<double> layer_slot_weights;
+    {
+        const char* lw = ::strata::program::RuntimeConfig::value("STRATA_LAYER_SLOT_WEIGHTS");
+        if (lw != nullptr && *lw != 0) {
+            std::vector<double> ws;
+            const char* p = lw;
+            bool ok = true;
+            while (ok) {
+                char* end = nullptr;
+                const double v = std::strtod(p, &end);
+                if (end == p) { ok = false; break; }
+                ws.push_back(v);
+                if (*end == 0) break;
+                if (*end != ',') { ok = false; break; }
+                p = end + 1;
+            }
+            if (ok && (int64_t) ws.size() == g.n_layers) {
+                double tot = 0;
+                bool pos = true;
+                for (double w : ws) { if (!(w > 0.0) || !std::isfinite(w)) { pos = false; break; } tot += w; }
+                if (pos && tot > 0) layer_slot_weights = std::move(ws);
+            }
+            if (layer_slot_weights.empty())
+                std::fprintf(stderr, "strata generate: STRATA_LAYER_SLOT_WEIGHTS ignored (need %lld comma-separated "
+                                     "positive numbers)\n", (long long) g.n_layers);
+        }
+    }
+    auto weighted_quotas = [&](int64_t total_slots, std::vector<int64_t>& quotas) -> bool {
+        if ((int64_t) layer_slot_weights.size() != g.n_layers || total_slots < g.n_layers) return false;
+        double total = 0;
+        for (double w : layer_slot_weights) total += w;
+        quotas.assign((size_t) g.n_layers, 0);
+        int64_t prev = 0;
+        for (int64_t l = 0; l < g.n_layers; ++l) {
+            double p = 0;
+            for (int64_t i = 0; i <= l; ++i) p += layer_slot_weights[(size_t) i];
+            const int64_t hi = l == g.n_layers - 1 ? total_slots
+                                                   : (int64_t) (p / total * (double) total_slots + 0.5);
+            quotas[(size_t) l] = std::max<int64_t>(0, hi - prev);
+            prev = hi;
+        }
+        return true;
+    };
     std::vector<int64_t> sized_slots;
     uint64_t per_layer_bytes = 0;
 #if defined(STRATA_HAVE_Q4S)
@@ -12516,16 +12595,38 @@ int main(int argc, char** argv) {
         if (q > g.n_expert) q = g.n_expert;
         if (q > 0) {
             per_layer_bytes = sum;
-            sized_slots.reserve((size_t) q * (size_t) g.n_layers);
-            for (int64_t l = 0; l < g.n_layers; ++l) {
-                const int64_t b = (int64_t) nib::slot_bytes(l);
-                for (int64_t s = 0; s < q; ++s) sized_slots.push_back(b);
+            const int64_t total_slots = q * g.n_layers;
+            std::vector<int64_t> quotas;
+            bool weighted = weighted_quotas(total_slots, quotas);
+            auto build = [&](const std::vector<int64_t>& per_layer) {
+                sized_slots.clear();
+                sized_slots.reserve((size_t) total_slots);
+                for (int64_t l = 0; l < g.n_layers; ++l) {
+                    const int64_t b = (int64_t) nib::slot_bytes(l);
+                    for (int64_t s = 0; s < per_layer[(size_t) l]; ++s) sized_slots.push_back(b);
+                }
+            };
+            if (weighted) {
+                build(quotas);
+                int64_t used = 0;
+                for (const int64_t b : sized_slots)
+                    used += strata::core::ExpertCache::slot_stride(b, slot_guard);
+                if ((uint64_t) used > cap) {   // weighted blob mix exceeds the cap: fall back to equal quotas
+                    weighted = false;
+                    std::fprintf(stderr, "strata generate: STRATA_LAYER_SLOT_WEIGHTS fallback to equal slots "
+                                         "(weighted layout %.2f GiB > budget %.2f GiB)\n",
+                                 (double) used / 1073741824.0, (double) cap / 1073741824.0);
+                }
+            }
+            if (!weighted) {
+                quotas.assign((size_t) g.n_layers, q);
+                build(quotas);
             }
             o.expert_cache = (int) sized_slots.size();
             std::fprintf(stderr, "strata generate: per-layer slots use each layer's blob: %d uniform slots "
-                                 "(%.2f GiB) -> %d slots, %lld per layer (%.2f GiB)\n",
-                         asked, (double) budget / 1073741824.0, o.expert_cache, (long long) q,
-                         (double) ((uint64_t) q * per_layer_bytes) / 1073741824.0);
+                                 "(%.2f GiB) -> %d slots%s (%.2f GiB)\n",
+                         asked, (double) budget / 1073741824.0, o.expert_cache,
+                         weighted ? " (weighted per layer)" : "", (double) ((uint64_t) q * per_layer_bytes) / 1073741824.0);
         }
     } else if (native_pack && o.expert_cache > 0 && !profile.empty()) {
         size_t free_b = 0, total_b = 0;
@@ -12790,9 +12891,12 @@ int main(int argc, char** argv) {
                 if (q > g.n_expert) q = g.n_expert;
                 sized_slots.clear();
                 if (q <= 0) { o.expert_cache = 0; return false; }
+                std::vector<int64_t> quotas;
+                const bool weighted = weighted_quotas(q * g.n_layers, quotas);
+                if (!weighted) quotas.assign((size_t) g.n_layers, q);
                 for (int64_t l = 0; l < g.n_layers; ++l) {
                     const int64_t b = (int64_t) nib::slot_bytes(l);
-                    for (int64_t s = 0; s < q; ++s) sized_slots.push_back(b);
+                    for (int64_t s = 0; s < quotas[(size_t) l]; ++s) sized_slots.push_back(b);
                 }
                 o.expert_cache = (int) sized_slots.size();
                 return true;
@@ -12826,6 +12930,9 @@ int main(int argc, char** argv) {
         int fake_fails = ::strata::program::RuntimeConfig::value("STRATA_TEST_CACHE_FAIL") ? std::atoi(::strata::program::RuntimeConfig::value("STRATA_TEST_CACHE_FAIL")) : 0;
         int failed = 0;
         int zero_reads = 0;
+        // P4: set the per-layer weights BEFORE open/open_sized, which seed each layer's cursor from layer_slot_range.
+        if (o.expert_cache_per_layer && (int64_t) layer_slot_weights.size() == g.n_layers)
+            xcache.set_layer_slot_weights(layer_slot_weights);
         for (int attempt = 0;; ++attempt) {
             bool ok = false;
             if (fake_fails > 0) {
@@ -12904,6 +13011,8 @@ int main(int argc, char** argv) {
                      (long long) xcache.slots(), xcache.gib());
         mem_mark("opening the expert cache");
         xcache.set_per_layer_admission(o.expert_cache_per_layer);
+        if (o.expert_cache_per_layer && (int64_t) layer_slot_weights.size() == g.n_layers)
+            std::fprintf(stderr, "strata generate: P4 per-layer slot weights: %zu layers\n", layer_slot_weights.size());
         // Round 328 warned here that the GPU hit path was wrong (tokens diverged from a cache-off run from
         // token 0). That fault was fixed long since (native_expert_parity, expert_parity, the grouped kernels'
         // tests), and the warning outlived it (issue #23). What remains is rounding: a GPU expert and the CPU's
@@ -20867,6 +20976,7 @@ int main(int argc, char** argv) {
                                      (int) s.layer, (int) s.in, (int) slot, serr.c_str());
                         return false;
                     }
+                    g_adapt_h2d_bytes.fetch_add((size_t) need_bytes, std::memory_order_relaxed);
                 } else {
                     const uint8_t* b = srcp->blob_stable(s.layer, s.in);
                     if (dma_mode != 0 && slot >= 0 && b != nullptr) {
@@ -20947,11 +21057,16 @@ int main(int argc, char** argv) {
 #endif
                 drive.d.res_dirty = true;
             }
-            if (!cp_dst.empty() && strata::core::copy_blobs(cp_dst.data(), cp_src.data(), cp_bytes.data(), cp_dst.size(),
-                                                            adapt_stream, dma_mode) != cudaSuccess) {
-                std::fprintf(stderr, "strata serve: adaptive swap copy failed (batched): %s\n",
-                             cudaGetErrorString(cudaGetLastError()));
-                return false;
+            if (!cp_dst.empty()) {
+                if (strata::core::copy_blobs(cp_dst.data(), cp_src.data(), cp_bytes.data(), cp_dst.size(),
+                                             adapt_stream, dma_mode) != cudaSuccess) {
+                    std::fprintf(stderr, "strata serve: adaptive swap copy failed (batched): %s\n",
+                                 cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
+                uint64_t batched = 0;
+                for (size_t b : cp_bytes) batched += (uint64_t) b;
+                g_adapt_h2d_bytes.fetch_add(batched, std::memory_order_relaxed);
             }
             if (!swaps.empty()) {
                 if (zs_on) {
@@ -22786,7 +22901,9 @@ int main(int argc, char** argv) {
         // the adaptive VRAM tier in batch windows: windows seen since the engine started (--adapt-every counts them), and,
         // since the last timing line, its rounds, the experts it swapped in and the ms a window waited for it
         int64_t ba_window = 0, bt_adapt_rounds = 0, bt_adapt_swaps = 0;
-        double bt_adapt_wait = 0;
+        double bt_adapt_wait = 0, bt_adapt_land = 0;
+        double bt_gate0 = 0;                 // AdaptGate ms at the start (P1: split out of CPU experts)
+        uint64_t bt_h2d0 = 0, bt_d2h0 = 0;   // expert swap copy bytes at the start (P1)
         bool in_prompt_read = false;   // batch_step runs between a prompt's chunks: the adaptive tier stands still then
         bool in_conc_prompt_read = false;   // either concurrent reader is writing main_ss
         bool main_ss_in_use = false;         // request ownership outlives its reader and the pipeline drain
@@ -24528,7 +24645,9 @@ int main(int argc, char** argv) {
             }
             if (bt_windows == 0) {
                 bt_start = Clock::now();
-                bt_wait0 = ver.ms_wait; bt_pool0 = ver.ms_pool;
+                bt_wait0 = ver.ms_wait; bt_pool0 = ver.ms_pool; bt_gate0 = ver.ms_gate;
+                bt_h2d0 = g_adapt_h2d_bytes.load(std::memory_order_relaxed);
+                bt_d2h0 = g_adapt_d2h_bytes.load(std::memory_order_relaxed);
                 bt_miss0 = drive.d.multi_misses; bt_hits0 = drive.d.cache_hits; bt_pcie0 = drive.d.pcie_experts;
                 bt_stage_wait0.assign(stages.size() + 1, 0.0);
                 bt_stage_pool0.assign(stages.size() + 1, 0.0);
@@ -25355,8 +25474,10 @@ int main(int argc, char** argv) {
                 }
                 ++bt_adapt_rounds;
                 bt_adapt_swaps += (int64_t) pending.size();
+                const Clock::time_point wj = Clock::now();
                 if (adapt_zero_stall && !ajob) apply_pending(false);
                 else apply_pending(true);   // the copies land and the tables follow (the next window plans from them)
+                bt_adapt_land += msd(wj, Clock::now());
                 bt_adapt_wait += msd(wa, Clock::now());
             }
             strata::core::progress().busy.store(was_busy);
@@ -25400,6 +25521,17 @@ int main(int argc, char** argv) {
                              (drive.d.pcie_experts - bt_pcie0) / (w * L), e_vram / w, 100.0 * e_vram / e_all, e_pcie / w,
                              100.0 * e_pcie / e_all, e_cpu / w, 100.0 * e_cpu / e_all, adapt_txt,
                              1000.0 * bt_rows / std::max(wall, 1e-9), wall);
+                {   // P1: 搬运拆项 —— CPU experts 里的 gate 等待、adapt wait 的 join/landing、H2D/D2H 拷贝字节
+                    const double pool_total = (ver.ms_pool - bt_pool0) / w;
+                    const double gate = (ver.ms_gate - bt_gate0) / w;
+                    const double aw = bt_adapt_wait / w, land = bt_adapt_land / w;
+                    const double h2d = (double) (g_adapt_h2d_bytes.load(std::memory_order_relaxed) - bt_h2d0) / w / 1048576.0;
+                    const double d2h = (double) (g_adapt_d2h_bytes.load(std::memory_order_relaxed) - bt_d2h0) / w / 1048576.0;
+                    std::fprintf(stderr, "strata batch: copy split: CPU experts %.2f = pool %.2f + gate %.2f; adapt wait %.2f = "
+                                         "join %.2f + landing %.2f; swap copy H2D %.1f MiB/win + D2H %.1f MiB/win\n",
+                                 pool_total, std::max(0.0, pool_total - gate), gate,
+                                 aw, std::max(0.0, aw - land), land, h2d, d2h);
+                }
                 for (size_t k = 0; k <= stages.size(); ++k) {
                     const std::string pr = (k == 0 ? ver : stages[k - 1]->ver).profile_report();
                     if (!pr.empty()) std::fprintf(stderr, "strata batch GPU stages, stage %zu (ms/window):%s\n", k + 1, pr.c_str());
@@ -25436,7 +25568,7 @@ int main(int argc, char** argv) {
                                      tot.overflow ? " - OVERFLOW (too few resident cells)" : "");
                     }
                 }
-                bt_run = bt_commit = bt_emit = bt_adapt_wait = 0;
+                bt_run = bt_commit = bt_emit = bt_adapt_wait = bt_adapt_land = 0;
                 for (size_t slot=0; slot<linear_slots.size(); ++slot) {
                     linear_slots[slot].totals.report(linear_source, (int)slot);
                     linear_slots[slot] = {};
@@ -29305,6 +29437,35 @@ int main(int argc, char** argv) {
                         std::printf("ERR the K/V host copy could not be pinned again after a shrink\n");
                         std::fflush(stdout);
                         return 1;
+                    }
+                }
+            }
+            // HKV v0.2: allow prefix reuse by rewinding the NVMe archive/ring to `resume` instead of discarding it.
+            // (conversation_checkpoint_restore already calls rewind(); for live-prefix reuse we rewind here.)
+            // Set STRATA_HKV_ALLOW_RESUME=0 to force the old full-reread behaviour.
+            if (resume > 0 && strata::hkv::KvNvmeStore::instance().enabled()) {
+                strata::core::SessionState& ss0 = active_ss(0);
+                if (ss0.qsa_states != nullptr && ss0.qsa_alloc > 0 &&
+                    ss0.qsa_states[ss0.qsa_primary()].kv_nvme != nullptr) {
+                    static const bool hkv_allow_resume = [] {
+                        const char* e = std::getenv("STRATA_HKV_ALLOW_RESUME");
+                        return !(e != nullptr && e[0] == '0');
+                    }();
+                    if (!hkv_allow_resume) {
+                        static bool hkv_rewind_logged = false;
+                        if (!hkv_rewind_logged) {
+                            hkv_rewind_logged = true;
+                            std::fprintf(stderr, "strata serve: HKV v0.2: prefix reuse disabled (STRATA_HKV_ALLOW_RESUME=0); "
+                                                 "reading the prompt from token 0\n");
+                        }
+                        resume = 0;
+                    } else if (from_live) {
+                        auto& store = strata::hkv::KvNvmeStore::instance();
+                        for (int64_t j = 0; j < ss0.qsa_alloc; ++j) {
+                            const auto& st = ss0.qsa_states[ss0.qsa_ord0 + j];
+                            if (st.kv_nvme != nullptr)
+                                store.rewind(st.kv_nvme->slot, st.kv_nvme->layer, resume);
+                        }
                     }
                 }
             }
@@ -36040,10 +36201,13 @@ int main(int argc, char** argv) {
                         h_pool_full = hash_dev(st.idx_pooled, (size_t) (L > 0 ? L / qs.idx_block + 1 : 0) * qs.idx_dim * pe,
                                                h_pool_full);
                     }
-                    // KV streaming: the host copy is the identity layout and holds every cell
-                    for (const auto& [pool, w] : kv_arrays(st)) {
-                        h_kv = hash_cells(pool, w, 0, L, h_kv);
-                        h_stale = hash_cells(pool, w, L, end_cell, h_stale);
+                    // KV streaming: the host copy is the identity layout and holds every cell (HKV v0.2's bounded ring
+                    // does not hold the whole sequence; skip the KV hash for it)
+                    if (st.kv_nvme == nullptr) {
+                        for (const auto& [pool, w] : kv_arrays(st)) {
+                            h_kv = hash_cells(pool, w, 0, L, h_kv);
+                            h_stale = hash_cells(pool, w, L, end_cell, h_stale);
+                        }
                     }
                 }
                 uint64_t h_mtp = 1469598103934665603ull;
@@ -36515,6 +36679,8 @@ int main(int argc, char** argv) {
                          prompt_ms > 0 ? 1000.0 * read_n / prompt_ms : 0.0, (long long) produced_n, decode_ms,
                          decode_ms > 0 ? 1000.0 * produced_n / decode_ms : 0.0, (long long) draft_accepted,
                          (long long) draft_offered, logged_checks, cancelled ? " (cancelled)" : "");
+            if (strata::hkv::KvNvmeStore::instance().enabled())
+                std::fprintf(stderr, "strata serve: %s\n", strata::hkv::KvNvmeStore::instance().stats().c_str());
             if (linear_on && !bgen_rewritten) {
                 linear_gen.emitted = produced_n;
                 linear_gen.report(linear_source, 0, true);
@@ -36543,6 +36709,13 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
+            }
+            if (const char* lstat = ::strata::program::RuntimeConfig::value("STRATA_LAYER_STATS");
+                lstat != nullptr && lstat[0] == '1') {
+                std::fprintf(stderr, "strata serve: layer misses cumulative:");
+                for (int64_t l = 0; l < g.n_layers && l < 128; ++l)
+                    std::fprintf(stderr, " %lld:%lld", (long long) l, (long long) drive.d.layer_misses[l]);
+                std::fprintf(stderr, "\n");
             }
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "

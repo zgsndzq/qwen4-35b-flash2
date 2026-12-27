@@ -230,10 +230,55 @@ __global__ void copy_groups_kernel(KvCopyGroups cg) {
 }
 
 // One block per missed block (grid-stride): copy its runs from the host copy into its slot, 16 B per thread.
-__global__ void copy_kernel(KvStreamMap m, Runs r) {
+// HKV v0.2: with an NVMe ring (nv.reqs != nullptr) a block below the layer's flushed page count is refilled from
+// the archive through the pinned request/staging records; one at or above it still lives in the host ring.
+__global__ void copy_kernel(KvStreamMap m, Runs r, KvNvmeDev nv) {
     const int need = m.ctl[2];
     for (int k = blockIdx.x; k < need; k += gridDim.x) {
         const long long b = m.miss_block[k], sl = m.miss_slot[k];
+        if (nv.reqs != nullptr && nv.ring_pages > 0) {
+            const int flushed = *(const volatile int32_t*) nv.flushed;
+            if ((int) b < flushed) {
+                // NVMe miss: one request slot per block; slot = blockIdx.x (gridDim.x <= n_req, enforced on the host).
+                const int slot = (int) blockIdx.x % nv.n_req;
+                KvNvmeReq* req = nv.reqs + slot;
+                if (threadIdx.x == 0) {
+                    req->slot = nv.slot;
+                    req->layer = nv.layer;
+                    req->block = b;
+                    __threadfence_system();
+                    *(volatile uint32_t*) &req->state = 1u;
+                    while (*(volatile uint32_t*) &req->state != 2u) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+                        __nanosleep(64);
+#endif
+                    }
+                    __threadfence_system();
+                }
+                __syncthreads();
+                const uint8_t* page = nv.data + (size_t) slot * nv.page_bytes;
+                const int offs[3] = {0, nv.codes, nv.codes + nv.scales};
+                for (int a = 0; a < r.n && a < 3; ++a) {
+                    const uint4* src = reinterpret_cast<const uint4*>(page + offs[a]);
+                    uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
+                    for (int i = threadIdx.x; i < r.len[a] / 16; i += blockDim.x) dst[i] = src[i];
+                }
+                __syncthreads();
+                if (threadIdx.x == 0) {
+                    __threadfence_system();
+                    *(volatile uint32_t*) &req->state = 0u;
+                }
+                continue;
+            }
+            // Still in the ring (written this request, not yet flushed to the archive).
+            const long long rp = b % nv.ring_pages;
+            for (int a = 0; a < r.n; ++a) {
+                const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + rp * r.len[a]);
+                uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
+                for (int i = threadIdx.x; i < r.len[a] / 16; i += blockDim.x) dst[i] = src[i];
+            }
+            continue;
+        }
         for (int a = 0; a < r.n; ++a) {
             const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]);
             uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
@@ -701,7 +746,7 @@ void kv_stream_reset(const KvStreamMap& m, void* stream) {
 
 void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const KvHostPools& host, int fmt,
                        const int32_t* ids, const int32_t* steps, int64_t n_q, int64_t cap, const QsaShapes& s,
-                       void* stream) {
+                       void* stream, const KvNvmeDev* nvme_arg) {
     if (n_q <= 0) return;
     if (s.n_head_kv * s.page_size * (s.head_dim / KV_Q8_GROUP) * 2 % 16 != 0) {
         std::fprintf(stderr, "kv_stream: a block's scale run must be a multiple of 16 bytes\n");
@@ -717,7 +762,19 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
     }
     const cudaStream_t cs = (cudaStream_t) stream;
     const Runs r = runs_of(slots, host, fmt, s);
-    if (kv_stream_fast_enabled()) {
+    const bool nvme = nvme_arg != nullptr && nvme_arg->reqs != nullptr && nvme_arg->ring_pages > 0;
+    if (nvme) {
+        if (fmt != kKvHybrid || r.n != 3 || host.ring_rows <= 0) {
+            std::fprintf(stderr, "kv_stream: NVMe ring resolve requires the K8V4 hybrid layout with a ring host copy\n");
+            std::exit(1);
+        }
+        if (nvme_arg->n_req < 96 || nvme_arg->codes != r.len[0] || nvme_arg->scales != r.len[1] ||
+            nvme_arg->vbytes != r.len[2]) {
+            std::fprintf(stderr, "kv_stream: NVMe ring resolve: request staging geometry mismatch\n");
+            std::exit(1);
+        }
+    }
+    if (kv_stream_fast_enabled() && !nvme) {
         const int ps = (int) s.page_size;
         resolve_fast_kernel<<<1, RT, 0, cs>>>(m, ids, steps, (int) n_q, (int) cap, pow2_shift(ps), ps);
         check("resolve fast");
@@ -725,13 +782,14 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
         if (r.n == 4) launch_copy_fast<4>(m, r, grid, cs);
         else if (r.n == 3) launch_copy_fast<3>(m, r, grid, cs);
         else if (r.n == 2) launch_copy_fast<2>(m, r, grid, cs);
-        else copy_kernel<<<96, 128, 0, cs>>>(m, r);
+        else copy_kernel<<<96, 128, 0, cs>>>(m, r, KvNvmeDev{});
         check("copy fast");
         return;
     }
     resolve_kernel<<<1, RT, 0, cs>>>(m, ids, steps, (int) n_q, (int) cap, (int) s.page_size);
     check("resolve");
-    copy_kernel<<<96, 128, 0, cs>>>(m, r);
+    const KvNvmeDev nv = nvme ? *nvme_arg : KvNvmeDev{};
+    copy_kernel<<<96, 128, 0, cs>>>(m, r, nv);
     check("copy");
 }
 
@@ -745,6 +803,15 @@ void kv_stream_resolve_groups(const KvResolveGroups& g, const int32_t* ids, cons
     if (s.n_head_kv * s.page_size * (s.head_dim / KV_Q8_GROUP) * 2 % 16 != 0) {
         std::fprintf(stderr, "kv_stream_resolve_groups: a block's scale run must be a multiple of 16 bytes\n");
         std::exit(1);
+    }
+    // HKV v0.2: a group whose host copy is a bounded ring refills archive blocks through its own KvNvmeDev.
+    for (int i = 0; i < g.ng; ++i) {
+        if (g.host[i].ring_rows > 0) {
+            if (g.nvme[i] == nullptr || g.fmt[i] != kKvHybrid) {
+                std::fprintf(stderr, "kv_stream_resolve_groups: HKV ring resolve requires a KvNvmeDev and the K8V4 layout\n");
+                std::exit(1);
+            }
+        }
     }
     // Validate every group and enforce cross-slot disjointness across the entire batch before launching any chunk.
     for (int i = 0; i < g.ng; ++i) {
@@ -767,18 +834,37 @@ void kv_stream_resolve_groups(const KvResolveGroups& g, const int32_t* ids, cons
         const int n = std::min(kKvResolveMaxGroups, g.ng - off);
         KvResolveMapGroups mg{};
         KvCopyGroups cg{};
-        mg.ng = cg.ng = n;
+        mg.ng = n;
+        bool any_ring = false;
+        int ring_src[kKvResolveMaxGroups];
+        int n_ring = 0, nr = 0;
         for (int i = 0; i < n; ++i) {
             const int src = off + i;
             mg.map[i] = g.map[src];
             mg.first[i] = g.first[src];
             mg.ntok[i] = g.ntok[src];
-            cg.ctl[i] = g.map[src].ctl;
-            cg.miss_block[i] = g.map[src].miss_block;
-            cg.miss_slot[i] = g.map[src].miss_slot;
-            cg.runs[i] = runs_of(g.slots[src], g.host[src], g.fmt[src], s);
+            const Runs r = runs_of(g.slots[src], g.host[src], g.fmt[src], s);
+            const bool ring = g.host[src].ring_rows > 0 && g.nvme[src] != nullptr &&
+                              g.nvme[src]->reqs != nullptr && g.nvme[src]->ring_pages > 0;
+            if (ring) {
+                const KvNvmeDev& nv = *g.nvme[src];
+                if (r.n != 3 || nv.n_req < 96 || nv.codes != r.len[0] || nv.scales != r.len[1] ||
+                    nv.vbytes != r.len[2]) {
+                    std::fprintf(stderr, "kv_stream_resolve_groups: NVMe ring resolve: request staging geometry mismatch\n");
+                    std::exit(1);
+                }
+                ring_src[n_ring++] = src;
+                any_ring = true;
+            } else {
+                cg.ctl[nr] = g.map[src].ctl;
+                cg.miss_block[nr] = g.map[src].miss_block;
+                cg.miss_slot[nr] = g.map[src].miss_slot;
+                cg.runs[nr] = r;
+                ++nr;
+            }
         }
-        if (fast_on) {
+        cg.ng = nr;
+        if (fast_on && !any_ring) {
             const int ps = (int) s.page_size;
             resolve_groups_fast_kernel<<<(unsigned) n, RT, 0, cs>>>(mg, ids, steps, (int) cap, pow2_shift(ps), ps);
             check("resolve groups fast");
@@ -797,9 +883,17 @@ void kv_stream_resolve_groups(const KvResolveGroups& g, const int32_t* ids, cons
         } else {
             resolve_groups_kernel<<<(unsigned) n, RT, 0, cs>>>(mg, ids, steps, (int) cap, (int) s.page_size);
             check("resolve groups");
-            const unsigned copy_x = n <= 1 ? 96u : (n == 2 ? 48u : 32u);
-            copy_groups_kernel<<<dim3(copy_x, (unsigned) n), 128, 0, cs>>>(cg);
-            check("copy groups");
+            if (nr > 0) {
+                const unsigned copy_x = nr <= 1 ? 96u : (nr == 2 ? 48u : 32u);
+                copy_groups_kernel<<<dim3(copy_x, (unsigned) nr), 128, 0, cs>>>(cg);
+                check("copy groups");
+            }
+            for (int q = 0; q < n_ring; ++q) {
+                const int src = ring_src[q];
+                const Runs r = runs_of(g.slots[src], g.host[src], g.fmt[src], s);
+                copy_kernel<<<96, 128, 0, cs>>>(g.map[src], r, *g.nvme[src]);
+                check("copy ring group");
+            }
         }
     }
 }

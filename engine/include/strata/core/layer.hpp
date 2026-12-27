@@ -253,6 +253,9 @@ struct QsaState {
     uint8_t* host_device_base = nullptr;
     size_t host_allocation_bytes = 0;
     strata::kernels::KvStreamMap map;
+    /// HKV v0.2 (STRATA_HKV_NVME=1): non-null when `host` is a bounded pinned ring whose evicted pages are refilled
+    /// from the per-layer NVMe archive through the store's worker (kv_stream.cu copy_kernel). Null: full host copy.
+    strata::kernels::KvNvmeDev* kv_nvme = nullptr;
     int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled` (states without an indexer, e.g. MTP drafter, keep 2)
     bool idx_pooled_f16 = false;     ///< Metal: pooled indexer keys stored as fp16 (2 B/elem instead of 4 B)
     int64_t kv_ring_cells = 0;       ///< Metal: MTP draft KV ring capacity in cells (0 = full linear max_cells)
@@ -400,7 +403,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
                         const QsaState* share_rope = nullptr, int64_t ring_cells = 0,
                         const std::shared_ptr<SharedKvArena>& shared_arena = nullptr,
                         std::shared_ptr<SharedKvBinding>* shared_binding = nullptr,
-                        int32_t shared_layer_idx = -1, bool with_indexer = true);
+                        int32_t shared_layer_idx = -1, bool with_indexer = true, int hkv_layer = -1, int hkv_slot = 0);
 /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
 strata::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
 void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,

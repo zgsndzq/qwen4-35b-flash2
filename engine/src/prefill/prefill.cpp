@@ -100,6 +100,7 @@
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/kv_stream.hpp"
+#include "strata/hkv/kv_nvme_store.hpp"
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
@@ -2121,6 +2122,48 @@ strata::kernels::QsaAttnPools pools_of(const strata::kernels::KvHostPools& h, co
     p.k_q4 = h.k_q4; p.v_q4 = h.v_q4;
     p.page_table = table;
     return p;
+}
+
+// HKV v0.2: stage pages [0, n_blocks) of one streamed layer into the prompt staging pool.  With the NVMe ring the
+// pages come from the archive (below the flushed count) or the ring (above it) in slices through the store's shared
+// pinned slice buffer; without it this is the original full host-copy staging.
+bool hkv_stage_layer(const core::QsaState& st, const strata::kernels::QsaAttnPools& stage,
+                     const strata::kernels::QsaShapes& s, int64_t n_blocks, void* stream) {
+    if (st.kv_nvme == nullptr) {
+        strata::kernels::kv_stage_from_host(stage, st.host, core::qsa_kv_format(st), n_blocks, s, stream);
+        return true;
+    }
+    auto& store = strata::hkv::KvNvmeStore::instance();
+    const int64_t slice_pages = store.slice_pages();
+    const int64_t codes = (int64_t) s.n_head_kv * s.page_size * s.head_dim;
+    const int64_t scales = (int64_t) s.n_head_kv * s.page_size * (s.head_dim / 64) * 2;
+    const int64_t vbytes = (int64_t) s.n_head_kv * s.page_size *
+                           (int64_t) strata::kernels::kv_q4_bytes_per_head((int) s.head_dim);
+    uint8_t* sh = (uint8_t*) store.slice_host();
+    uint8_t* sd = (uint8_t*) store.slice_dev();
+    for (int64_t b0 = 0; b0 < n_blocks; b0 += slice_pages) {
+        const int64_t n = std::min(slice_pages, n_blocks - b0);
+        if (!store.read_pages(st.kv_nvme->slot, st.kv_nvme->layer, b0, n, sh, sh + slice_pages * codes,
+                              sh + slice_pages * (codes + scales))) {
+            std::fprintf(stderr, "strata prefill: HKV stage read failed (layer %d pages %lld..%lld)\n",
+                         st.kv_nvme->layer, (long long) b0, (long long) (b0 + n));
+            return false;
+        }
+        strata::kernels::KvHostPools hp;
+        hp.k_q = (int8_t*) sd;
+        hp.k_scale = (uint16_t*) (sd + slice_pages * codes);
+        hp.v_q4 = sd + slice_pages * (codes + scales);
+        strata::kernels::QsaAttnPools stg = stage;
+        stg.k_q += b0 * codes;
+        stg.k_scale += b0 * (scales / 2);
+        stg.v_q4 += b0 * vbytes;
+        strata::kernels::kv_stage_from_host(stg, hp, strata::kernels::kKvHybrid, n, s, stream);
+        if (cudaStreamSynchronize((cudaStream_t) stream) != cudaSuccess) {
+            std::fprintf(stderr, "strata prefill: HKV stage DMA failed\n");
+            return false;
+        }
+    }
+    return true;
 }
 }  // namespace
 
@@ -5231,7 +5274,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         const char* e = std::getenv("STRATA_KV_PREFETCH");
         return e ? std::atoi(e) != 0 : false;
     }();
-    const bool kv_prefetch = kv_prefetch_on;
+    const bool kv_prefetch = kv_prefetch_on && !strata::hkv::KvNvmeStore::instance().enabled();
     if (kv_prefetch) {
         if ((!m.kv_copy && cudaStreamCreateWithFlags(&m.kv_copy, cudaStreamNonBlocking) != cudaSuccess) ||
             (!m.kv_released && cudaEventCreateWithFlags(&m.kv_released, cudaEventDisableTiming) != cudaSuccess) ||
@@ -5778,8 +5821,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     err = "prefill: releasing KV staging pool";
                     return false;
                 }
-                strata::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table, state.storage), state.host,
-                    core::qsa_kv_format(state), (p0 + s.page_size - 1) / s.page_size, s, m.kv_copy);
+                if (!hkv_stage_layer(state, pools_of(m.stage, m.ident_table, state.storage), s,
+                                     (p0 + s.page_size - 1) / s.page_size, m.kv_copy)) {
+                    err = "prefill: staging the KV prefix";
+                    return false;
+                }
                 if (cudaPeekAtLastError() != cudaSuccess ||
                     cudaEventRecord(m.kv_ready, m.kv_copy) != cudaSuccess) {
                     err = "prefill: enqueueing KV prefetch";
@@ -6909,9 +6955,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 return false;
                             }
                             kv_pending = -1;
-                        } else strata::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table, st.storage), st.host,
-                                                            core::qsa_kv_format(st),
-                                                            (p0 + s.page_size - 1) / s.page_size, s, m.cs);
+                        } else if (!hkv_stage_layer(st, pools_of(m.stage, m.ident_table, st.storage), s,
+                                                    (p0 + s.page_size - 1) / s.page_size, m.cs)) {
+                            err = "prefill: staging the KV prefix from the HKV archive";
+                            return false;
+                        }
                         pt.mark(kPfQsa, cs);
                         pf_step("reading the prompt (batched, step sync): the K/V staged from RAM at layer", l);
                     }
@@ -6926,7 +6974,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #else
                     static const bool kv_host_dma = core::kv_host_dma_on(std::getenv("STRATA_KV_HOST_DMA"), true);
 #endif
-                    const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present());
+                    const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present()) &&
+                                             st.kv_nvme == nullptr;
                     const strata::kernels::KvHostPools* host_w = host_by_dma ? nullptr : &st.host;
                     if (st.kv_hybrid) {   // K8V4: K INT8 unrotated, V rotated Q4_0 (only V and the output rotate)
                         // streamed: each half writes its part of the host copy and of the staging pool
@@ -10650,6 +10699,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             host_sync_ms += std::chrono::duration<double, std::milli>(toc2 - toc).count();
             host_chunk_ms += ms_since(toc2);
         }
+        // HKV v0.2: flush this chunk's completed pages from the pinned ring to the NVMe archive before the next
+        // chunk's appends overwrite the ring slots.
+        if (ss.qsa_states != nullptr && ss.qsa_alloc > 0 && ss.qsa_states[ss.qsa_primary()].kv_nvme != nullptr) {
+            strata::hkv::KvNvmeStore::instance().flush(ss.qsa_states[ss.qsa_primary()].kv_nvme->slot, p0 + T, m.cs,
+                                                       /*force=*/true);
+        }
     }
     // Do not drain the successor here. This is the overlap: an intermediate
     // stage can return while later GPUs are still processing the previous chunk.
@@ -11837,10 +11892,14 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                     }
                     const bool staged = st.kv_mode == 1;
                     if (staged) {
-                        strata::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table, st.storage), st.host, core::qsa_kv_format(st),
-                                                            (sl.pos0 + s.page_size - 1) / s.page_size, s, cs);
+                        if (!hkv_stage_layer(st, pools_of(m.stage, m.ident_table, st.storage), s,
+                                             (sl.pos0 + s.page_size - 1) / s.page_size, cs)) {
+                            err = "prefill: staging the KV prefix from the HKV archive";
+                            return false;
+                        }
                     }
-                    const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present());
+                    const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present()) &&
+                                             st.kv_nvme == nullptr;
                     const strata::kernels::KvHostPools* host_w = host_by_dma ? nullptr : &st.host;
                     if (st.kv_hybrid) {
                         strata::kernels::fwht256_inplace_cuda(m.Vc, sl.n * 2, cs);
@@ -13191,9 +13250,11 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         const bool staged = st.kv_mode == 1;
                         if (staged) {
                             pt.mark(kPfKvStage, cs);
-                            strata::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table, st.storage), st.host,
-                                                                core::qsa_kv_format(st),
-                                                                (p0 + s.page_size - 1) / s.page_size, s, cs);
+                            if (!hkv_stage_layer(st, pools_of(m.stage, m.ident_table, st.storage), s,
+                                                 (p0 + s.page_size - 1) / s.page_size, cs)) {
+                                err = "prefill: staging the KV prefix from the HKV archive";
+                                return false;
+                            }
                             pt.mark(kPfQsa, cs);
                         }
 #if defined(STRATA_USE_HIP)
@@ -13201,7 +13262,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
 #else
                         static const bool kv_host_dma = core::kv_host_dma_on(std::getenv("STRATA_KV_HOST_DMA"), true);
 #endif
-                        const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present());
+                        const bool host_by_dma = core::kv_host_dma_use(kv_host_dma, staged, m.stage.present()) &&
+                                             st.kv_nvme == nullptr;
                         const strata::kernels::KvHostPools* host_w = host_by_dma ? nullptr : &st.host;
                         if (st.kv_hybrid) {
                             // streamed: each half writes its part of the host copy and of the staging pool

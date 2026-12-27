@@ -3821,6 +3821,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             rg.map[rg.ng] = sx.map;
                             rg.slots[rg.ng] = qsa_attn_pools(sx);
                             rg.host[rg.ng] = sx.host;
+                            rg.nvme[rg.ng] = sx.kv_nvme;
                             rg.fmt[rg.ng] = qsa_kv_format(sx);
                             rg.first[rg.ng] = first - tb;
                             rg.ntok[rg.ng] = ntok;
@@ -7910,6 +7911,7 @@ bool Verifier::commit_tree16(const int32_t* path, int n_keep, std::string& err) 
     }
 #endif
     ms_commit += ms_since(t0);
+    session_hkv_archive(*g_, last_pos0_ + n_keep, *ss_, (void*) cs_);
     return true;
 #endif
 }
@@ -7974,6 +7976,7 @@ bool Verifier::commit_tree(const int32_t* path, int n_keep, std::string& err) {
     }
 #endif
     ms_commit += ms_since(t0);
+    session_hkv_archive(*g_, last_pos0_ + n_keep, *ss_, (void*) cs_);
     return true;
 #endif
 }
@@ -8050,6 +8053,7 @@ bool Verifier::commit(int n_keep, std::string& err) {
             last_tokens_, n_keep, la.think_start_id, la.think_end_id, loop_cd_in_thinking_);
     }
 #endif
+    session_hkv_archive(*g_, last_pos0_ + n_keep, *ss_, (void*) cs_);
     ms_commit += ms_since(t0);
     return next_ == nullptr || next_->commit(n_keep, err);
 }
@@ -9627,6 +9631,7 @@ bool Verifier::commit_slot_prefixes_async(const int* keep, std::string& err) {
     if (!last_batch_ || last_t_ < 1) { err = "verify: commit_slots without a batch window"; return false; }
     const int S = last_t_;
     batch_commit_t0_ = Clock::now();
+    batch_commit_flush_.clear();
     const int64_t CB = 2 + max_t_;
     // One prefix per slot: rejected draft rows must not enter recurrent state.
     for (int t = 0; t < S;) {
@@ -9637,6 +9642,7 @@ bool Verifier::commit_slot_prefixes_async(const int* keep, std::string& err) {
             err = "verify: accepted prefix is outside its slot group";
             return false;
         }
+        batch_commit_flush_.push_back({last_rows_[first], last_pos_b_[first] + n});
         int32_t* c = h_commitb_ + (size_t) last_rows_[first] * CB;
         c[0] = n;
         c[1] = n - 1;
@@ -9694,6 +9700,11 @@ bool Verifier::commit_slot_prefixes_wait(std::string& err) {
                 return false;
             }
         }
+        // HKV v0.2: flush each slot's committed pages from the pinned ring to its NVMe archive.
+        for (const auto& sf : batch_commit_flush_)
+            if (sf.first >= 0 && (size_t) sf.first < slots_.size() && slots_[(size_t) sf.first] != nullptr)
+                session_hkv_archive(*g_, sf.second, *slots_[(size_t) sf.first], (void*) cs_);
+        batch_commit_flush_.clear();
         ms_commit += ms_since(batch_commit_t0_);
     }
     return next_ == nullptr || next_->commit_slot_prefixes_wait(err);
