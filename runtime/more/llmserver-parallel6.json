@@ -45,7 +45,7 @@
     "--max-context",
     "98304",
     "--vram-reserve-mib",
-    "800",
+    "900",
     "--expert-cache",
     "6144",
     "--expert-cache-per-layer",

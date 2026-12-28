@@ -87,7 +87,7 @@
     "threads": 6
   },
   "dflash2": {
-    "pack": "dflash2/dflash2-q4_0-sel4.pack",
+    "pack": "dflash2-q4_0-sel4.pack",
     "family": "qwen4",
     "tap": "block-input"
   },

@@ -1,23 +1,23 @@
 {
   "model_name": "qwen4-35b-a3b",
-  "model_root": "E:\\qwen4\\models",
-  "tokenizer": "alesha-pack/packs/qwen4-gsq-iq3xxs/tokenizer",
+  "model_root": "E:\\qwen4\\models\\Qwen4-35B-A3B",
+  "tokenizer": "packs/qwen4-gsq-iq3xxs/tokenizer",
   "args": [
     "--pack",
-    "alesha-pack/packs/qwen4-gsq-iq3xxs",
+    "packs/qwen4-gsq-iq3xxs",
     "--native",
-    "alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
+    "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf",
     "--ple-gguf",
     "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
     "--expert-profile",
-    "dflash2/expert-profile-40x256.bin"
+    "expert-profile-40x256.bin"
   ],
   "vision": {
-    "mmproj": "E:/qwen4/models/mmproj-BF16.gguf",
-    "model": "E:/qwen4/models/alesha-pack/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf"
+    "mmproj": "E:/qwen4/models/Qwen4-35B-A3B/mmproj-BF16.gguf",
+    "model": "E:/qwen4/models/Qwen4-35B-A3B/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-trunk40.gguf"
   },
   "dflash2": {
-    "pack": "dflash2/dflash2-q4_0-sel4.pack",
+    "pack": "dflash2-q4_0-sel4.pack",
     "family": "qwen4",
     "tap": "block-input"
   }
